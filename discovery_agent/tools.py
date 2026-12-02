@@ -34,7 +34,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from discovery_agent import config, skills
+from discovery_agent import config, skills, tracing
 from discovery_agent.catalog import client as catalog
 from discovery_agent.catalog.client import CatalogError
 from discovery_agent.contract import OPERATIONS, first_problem
@@ -260,19 +260,29 @@ class ToolExecutor:
         return spec
 
     async def call(self, tool: str, args: dict, caller: Caller) -> dict:
-        spec = self.check(tool, args, caller)
-        session = await self._session(spec)
-        for attempt in range(1, spec.max_attempts + 1):
+        # Phase 7c: one span per tool call; the MCP SDK carries this trace on to catalog-mcp (in _meta).
+        with tracing.span(f"tool {tool}", {"tool.name": tool, "tool.caller": f"{caller.kind}:{caller.name}",
+                                           "tool.args": args if tracing.content_allowed() else None}) as s:
             try:
-                return await asyncio.wait_for(session.call(tool, args), spec.timeout_s)
-            except asyncio.TimeoutError:
-                error = CatalogError("TOOL_TIMEOUT", f"{tool} took longer than {spec.timeout_s:g}s")
+                spec = self.check(tool, args, caller)
+                tracing.set_attrs(s, {"tool.timeout_s": spec.timeout_s})
+                session = await self._session(spec)
+                for attempt in range(1, spec.max_attempts + 1):
+                    tracing.set_attrs(s, {"tool.attempts": attempt})
+                    try:
+                        return await asyncio.wait_for(session.call(tool, args), spec.timeout_s)
+                    except asyncio.TimeoutError:
+                        error = CatalogError("TOOL_TIMEOUT", f"{tool} took longer than {spec.timeout_s:g}s")
+                    except CatalogError as e:
+                        error = e
+                    if attempt < spec.max_attempts and error.code in spec.retry_on:
+                        log.warning("%s for %s: %s; attempt %d of %d", tool, caller, error.code, attempt, spec.max_attempts)
+                        continue
+                    raise error
             except CatalogError as e:
-                error = e
-            if attempt < spec.max_attempts and error.code in spec.retry_on:
-                log.warning("%s for %s: %s; attempt %d of %d", tool, caller, error.code, attempt, spec.max_attempts)
-                continue
-            raise error
+                tracing.set_attrs(s, {"tool.error_code": e.code})
+                tracing.failed(s, e.code)
+                raise
 
 
 _config: ToolConfig | None = None

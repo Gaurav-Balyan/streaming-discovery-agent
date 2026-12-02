@@ -82,6 +82,13 @@ python scripts/ask.py discover "Is Game Changer from 2025 on Prime, and find tum
 python scripts/ask.py --no-token lookup_title "The Friend"     # HTTP 401
 ```
 
+## Trace (Phase 7c)
+
+With `TRACING=jaeger` (in `.env` or the window), Agent B sends its spans to Jaeger (`OTLP_ENDPOINT`, default
+`http://localhost:4318`). A request from Agent A carries a W3C `traceparent` header, so Agent B's spans (and
+catalog-mcp's, carried over MCP) join Agent A's trace: one trace from Agent A's graph down to the catalog lookup.
+Services in Jaeger: `streaming-discovery-agent`, `catalog-mcp`.
+
 ## Test
 
 ```powershell

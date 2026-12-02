@@ -41,7 +41,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from discovery_agent import auth, budgets, config, discover, operations, skills, tools
+from discovery_agent import auth, budgets, config, discover, operations, skills, tools, tracing
 from discovery_agent.contract import (CONTRACT, OPERATIONS, ContractError, envelope, error, parse_request,
                                       validate_result)
 
@@ -119,8 +119,30 @@ class DiscoveryExecutor(AgentExecutor):
                                                    error=error("CALLER_RATE_LIMITED", "too many discover requests")))
             return
         auth.audit("allowed", **who)
-        answer = None
         budget = config.OPERATION_BUDGET_S[request.operation]       # Phase 7: below the caller's deadline
+        with tracing.span(f"operation {request.operation}",
+                          {"discovery.operation": request.operation, "discovery.request_id": request.request_id,
+                           "discovery.caller": caller.client, "discovery.budget_s": budget}) as op_span:
+            result, answer = await self._run(request, caller_policy, budget)
+            if result is None:
+                tracing.failed(op_span, "INTERNAL_ERROR")
+            else:
+                err = result.get("error") or {}
+                tracing.set_attrs(op_span, {"discovery.outcome": result["outcome"],
+                                            "discovery.error_code": err.get("code")})
+                if result["outcome"] != "ok":
+                    tracing.failed(op_span, f"{result['outcome']} {err.get('code', '')}")
+        if result is None:
+            await updater.update_status(state=TaskState.TASK_STATE_FAILED,
+                                        message=new_text_message("INTERNAL_ERROR: the request could not be processed"))
+            return
+        log.info("request_id=%s operation=%s outcome=%s", request.request_id, request.operation, result["outcome"])
+        await self._complete(updater, result, answer)
+
+    @staticmethod
+    async def _run(request, caller_policy, budget: float):
+        """(result, answer). result None = an unexpected crash (logged; the task is FAILED)."""
+        answer = None
         try:
             if request.operation == "discover":
                 result, answer = await asyncio.wait_for(discover.discover(request, caller_policy.permissions), budget)
@@ -134,11 +156,8 @@ class DiscoveryExecutor(AgentExecutor):
                 "DEADLINE", f"Agent B ran out of time ({budget:g}s); try again later")), None
         except Exception:  # noqa: BLE001
             log.exception("request_id=%s operation=%s: unexpected error", request.request_id, request.operation)
-            await updater.update_status(state=TaskState.TASK_STATE_FAILED,
-                                        message=new_text_message("INTERNAL_ERROR: the request could not be processed"))
-            return
-        log.info("request_id=%s operation=%s outcome=%s", request.request_id, request.operation, result["outcome"])
-        await self._complete(updater, result, answer)
+            return None, None
+        return result, answer
 
     @staticmethod
     async def _complete(updater: TaskUpdater, result: dict, answer: str | None = None) -> None:
@@ -178,7 +197,8 @@ def build_app(url: str):
     app = Starlette(routes=[*create_agent_card_routes(card),
                             *create_jsonrpc_routes(handler, "/", context_builder=auth.CallerContextBuilder()),
                             Route("/healthz", healthz), Route("/readyz", readyz)])
-    return auth.AuthMiddleware(app, protected_paths=("/",))
+    # Phase 7c: the trace middleware is OUTSIDE auth, so refused requests are traced too (with the reason).
+    return tracing.TraceMiddleware(auth.AuthMiddleware(app, protected_paths=("/",)), traced_paths=("/",))
 
 
 def main():
@@ -207,6 +227,7 @@ def main():
     if problems:
         raise SystemExit("tool configuration does not match the catalog server:\n  " + "\n  ".join(problems))
     url = f"http://{host}:{config.PORT}"
+    traced = tracing.setup(config.AGENT_NAME)          # Phase 7c: TRACING=jaeger exports spans (OTLP)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)      # JWKS fetches: no URLs with noise in the log
     if config.CATALOG_FAKE:
@@ -222,4 +243,9 @@ def main():
     print("budgets (budgets.json): " + ", ".join(f"{op} {s:g}s" for op, s in config.OPERATION_BUDGET_S.items())
           + f"; tool timeouts {', '.join(f'{n} {s.timeout_s:g}s' for n, s in sorted(tool_cfg.tools.items()))}",
           flush=True)
-    uvicorn.run(build_app(url), host=host, port=config.PORT, log_level="warning")
+    print("tracing: " + (f"on (TRACING={','.join(sorted(tracing.modes()))})" if traced else "off (set TRACING=jaeger)"),
+          flush=True)
+    try:
+        uvicorn.run(build_app(url), host=host, port=config.PORT, log_level="warning")
+    finally:
+        tracing.finish()

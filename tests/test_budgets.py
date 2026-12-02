@@ -69,7 +69,9 @@ def test_an_operation_over_its_budget_answers_deadline_itself(catalog_mode, monk
 
 def test_a_batch_returns_what_it_found_and_marks_the_rest_deadline(catalog_mode, monkeypatch):
     catalog_mode("slow")
-    monkeypatch.setitem(config.OPERATION_BUDGET_S, "lookup_titles", 2.5)   # 1.5 s for titles (1 s margin)
+    monkeypatch.setenv("SLOW_S", "8")                               # "Slow..." takes 8 s
+    monkeypatch.setitem(config.OPERATION_BUDGET_S, "lookup_titles", 5)     # 4 s for titles (1 s margin),
+    # incl. starting catalog-mcp: plenty for The Friend, never enough for the slow one
     r = ask("lookup_titles", titles=[{"title": "The Friend", "year": "2025"}, {"title": "Slow Title"}])
     assert r["outcome"] == "ok", r
     friend, slow = r["data"]["items"]

@@ -33,7 +33,7 @@ from a2a.server.routes.common import DefaultServerCallContextBuilder
 from jsonschema import Draft202012Validator
 from starlette.responses import JSONResponse
 
-from discovery_agent import config
+from discovery_agent import config, tracing
 from discovery_agent.contract import first_problem
 
 log = logging.getLogger("discovery_agent.auth")
@@ -163,6 +163,9 @@ def audit(decision: str, **fields) -> None:
     """One JSON line per decision. Never tokens; ids and codes only."""
     audit_log.info(json.dumps({"event": "a2a.auth", "decision": decision,
                                **{k: v for k, v in fields.items() if v is not None}}, sort_keys=True))
+    if decision != "allowed":                     # Phase 7c: a refusal and its reason, on the open span
+        tracing.set_current({"auth.decision": decision, "auth.code": fields.get("code"),
+                             "discovery.caller": fields.get("client")})
 
 
 # ---------------------------------------------------------------- shared state (replaced in tests)
@@ -207,6 +210,7 @@ class AuthMiddleware:
         if response is not None:
             return await response(scope, receive, send)
         scope["discovery_caller"] = caller
+        tracing.set_current({"auth.decision": "verified", "discovery.caller": caller.client})   # the request span
         return await self.app(scope, receive, send)
 
     async def _check(self, scope):

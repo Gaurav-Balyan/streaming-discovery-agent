@@ -30,7 +30,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from discovery_agent import config, resilience
+from discovery_agent import config, resilience, tracing
 from discovery_agent.catalog import lookup, youtube
 
 mcp = MCPServer("catalog")
@@ -57,7 +57,9 @@ async def search_title(title: str, year: str | None = None) -> dict:
     if year and not (len(year) == 4 and year.isdigit()):
         raise ToolError("INVALID_INPUT: year must be 4 digits, e.g. 2025.")
     try:
-        matches = await lookup.find_title(title, year or None)   # models sometimes send "" for year
+        with tracing.span("catalog lookup", {"catalog.title": title if tracing.content_allowed() else None,
+                                             "catalog.has_year": bool(year)}):
+            matches = await lookup.find_title(title, year or None)   # models sometimes send "" for year
     except resilience.CircuitOpen as e:
         raise ToolError(f"CATALOG_UNAVAILABLE: lookups are paused for {e.retry_in:.0f}s after repeated "
                         "failures. This is a system problem, not a missing title.") from e
@@ -97,7 +99,8 @@ async def search_youtube(query: str, limit: int = 3) -> dict:
     if not 1 <= limit <= MAX_VIDEOS:
         raise ToolError(f"INVALID_INPUT: limit must be 1 to {MAX_VIDEOS}.")
     try:
-        videos = await asyncio.to_thread(youtube.find_videos, query, limit)
+        with tracing.span("provider request", {"provider": "youtube"}):
+            videos = await asyncio.to_thread(youtube.find_videos, query, limit)
     except ImportError as e:              # yt-dlp is not installed: a setup problem, not a YouTube change
         raise ToolError("MISCONFIGURED: yt-dlp is not installed (pip install -r requirements.txt).") from e
     except Exception as e:  # noqa: BLE001   yt-dlp breaks when YouTube changes; say so plainly
@@ -112,6 +115,7 @@ def main():
     if not os.environ.get("RAPIDAPI_KEY"):
         print("catalog-mcp: RAPIDAPI_KEY is not set; search_title will answer MISCONFIGURED", file=sys.stderr)
     print("catalog-mcp (Agent B) starting on stdio", file=sys.stderr)
+    tracing.setup("catalog-mcp")          # Phase 7c: TRACING=jaeger (inherited from Agent B); stdout stays MCP
     mcp.run()
 
 

@@ -14,18 +14,18 @@ URL = "http://discovery-agent.test"
 DEFAULT = object()
 
 
-def http(token=DEFAULT) -> httpx.AsyncClient:
+def http(token=DEFAULT, headers=None) -> httpx.AsyncClient:
     """A client for the in-process app. By default it sends a valid concierge-agent token;
-    token=None sends none, any string is sent as given."""
+    token=None sends none, any string is sent as given. headers: extra ones (e.g. traceparent)."""
     token = tokens.good() if token is DEFAULT else token
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = {**({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {})}
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(URL)), base_url=URL, headers=headers)
 
 
-def send(*parts, token=DEFAULT):
+def send(*parts, token=DEFAULT, headers=None):
     """Send one message with these parts; return the final task."""
     async def go():
-        async with http(token) as h:
+        async with http(token, headers) as h:
             card = await A2ACardResolver(httpx_client=h, base_url=URL).get_agent_card()
             client = await create_client(agent=card, client_config=ClientConfig(streaming=False, httpx_client=h))
             task = None

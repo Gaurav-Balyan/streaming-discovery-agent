@@ -35,7 +35,7 @@ import json
 import logging
 
 import openai
-from agents import Agent, FunctionTool, ModelSettings, Runner
+from agents import Agent, FunctionTool, ModelSettings, RunHooks, Runner
 from agents.exceptions import MaxTurnsExceeded, ModelBehaviorError
 
 from discovery_agent import config, runtime, skills, tools, tracing
@@ -45,7 +45,9 @@ from discovery_agent.operations import MAX_MATCHES, MAX_VIDEOS, _source, clean_m
 
 log = logging.getLogger("discovery_agent.discover")
 
-DISCOVER_TIMEOUT = 40
+# Inside the server's operation budget (budgets.json), so this clean DISCOVER_TIMEOUT answers before the
+# server has to cut the run off with DEADLINE (Phase 7a).
+DISCOVER_TIMEOUT = config.OPERATION_BUDGET_S["discover"] - 2
 MAX_ANSWER_CHARS = 2000
 
 # What every discovery run is told, whatever skills are selected. Tool-specific guidance is in the skills.
@@ -68,6 +70,38 @@ def plan(question: str) -> dict:
     instructions = BASE_INSTRUCTIONS + " " + " ".join(reg.instructions(n) for n in names)
     return {"skills": names, "reason": reason, "tools": tools, "max_turns": max(m.max_turns for m in metas),
             "instructions": instructions}
+
+
+class ModelCallSpans(RunHooks):
+    """Phase 7c: one span per model call ("chat <model>", with token counts), and the count for the log.
+    Our own spans: the SDK's tracing stays off (ADR-003). Prompts and answers never go into a span."""
+
+    def __init__(self):
+        self.model_calls = 0
+        self._open = []
+
+    async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
+        self.model_calls += 1
+        s = tracing.tracer.start_span(f"chat {config.GROQ_MODEL or 'model'}")
+        tracing.set_attrs(s, {"gen_ai.system": "groq", "gen_ai.request.model": config.GROQ_MODEL,
+                              "gen_ai.agent.name": agent.name, "gen_ai.call": self.model_calls})
+        self._open.append(s)
+
+    async def on_llm_end(self, context, agent, response) -> None:
+        if not self._open:
+            return
+        s = self._open.pop()
+        usage = getattr(response, "usage", None)
+        tracing.set_attrs(s, {"gen_ai.usage.input_tokens": getattr(usage, "input_tokens", None),
+                              "gen_ai.usage.output_tokens": getattr(usage, "output_tokens", None)})
+        s.end()
+
+    def close_open(self) -> None:
+        """A run cut off mid-call (timeout, error): end what is still open, marked as failed."""
+        while self._open:
+            s = self._open.pop()
+            tracing.failed(s, "the model call did not finish")
+            s.end()
 
 
 class ToolRecorder:
@@ -144,6 +178,7 @@ async def discover(req: Request, permissions=tools.DEFAULT_PERMISSIONS) -> tuple
              req.request_id, route["skills"], route["reason"], route["tools"], route["max_turns"],
              len(route["instructions"]))
     recorder = ToolRecorder()
+    hooks = ModelCallSpans()
     finished = True
     try:
         async with tools.ToolExecutor(tools.tool_config()) as executor:
@@ -156,7 +191,7 @@ async def discover(req: Request, permissions=tools.DEFAULT_PERMISSIONS) -> tuple
                                                      "discover.route_reason": route["reason"],
                                                      "discover.tools": route["tools"]}):
                     run = await asyncio.wait_for(
-                        Runner.run(agent, req.params["question"], max_turns=route["max_turns"]),
+                        Runner.run(agent, req.params["question"], max_turns=route["max_turns"], hooks=hooks),
                         DISCOVER_TIMEOUT)
                 answer = str(run.final_output or "")
             except MaxTurnsExceeded:
@@ -180,13 +215,16 @@ async def discover(req: Request, permissions=tools.DEFAULT_PERMISSIONS) -> tuple
     except Exception as e:  # noqa: BLE001   e.g. catalog-mcp would not start; details only in the log
         log.exception("request_id=%s: discover failed", req.request_id)
         return _failure(req, "provider_error", "DISCOVER_FAILED", f"discovery failed ({type(e).__name__})")
+    finally:
+        hooks.close_open()
+        tracing.set_current({"discovery.model_calls": hooks.model_calls, "discovery.tool_calls": recorder.calls})
 
     matches = _unique_matches(clean_matches(recorder.title_results, req.request_id))
     videos = _unique_videos(clean_videos(recorder.video_results, len(recorder.video_results) or 1, req.request_id))
     provider = ("mixed" if recorder.title_results and recorder.video_results
                 else "youtube" if recorder.video_results else "streaming-availability")
-    log.info("request_id=%s discover: %d tool call(s), %d match(es), %d video(s), finished=%s",
-             req.request_id, recorder.calls, len(matches), len(videos), finished)
+    log.info("request_id=%s discover: %d model call(s), %d tool call(s), %d match(es), %d video(s), finished=%s",
+             req.request_id, hooks.model_calls, recorder.calls, len(matches), len(videos), finished)
     result = envelope(req.operation, req.request_id, "ok", {"matches": matches, "videos": videos},
                       source=_source(provider))
     return result, " ".join(answer.split())[:MAX_ANSWER_CHARS] or None

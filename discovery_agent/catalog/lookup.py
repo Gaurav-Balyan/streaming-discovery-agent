@@ -95,15 +95,20 @@ async def search_shows(title: str) -> list:
 async def _api_search(title: str) -> list:
     """One Streaming Availability search for India. Returns the raw show list."""
     rapid = config.require("RAPIDAPI_KEY")
-    async with httpx.AsyncClient(timeout=config.PROVIDER_TIMEOUT) as http:   # budgets.json (Phase 7)
-        r = await http.get(
-            "https://streaming-availability.p.rapidapi.com/shows/search/title",
-            params={"title": title, "country": config.COUNTRY},
-            headers={
-                "X-RapidAPI-Key": rapid,
-                "X-RapidAPI-Host": "streaming-availability.p.rapidapi.com",
-            },
-        )
+    with tracing.span("provider request", {"provider": "streaming-availability",
+                                           "provider.timeout_s": config.PROVIDER_TIMEOUT}) as s:
+        async with httpx.AsyncClient(timeout=config.PROVIDER_TIMEOUT) as http:   # budgets.json (Phase 7)
+            r = await http.get(
+                "https://streaming-availability.p.rapidapi.com/shows/search/title",
+                params={"title": title, "country": config.COUNTRY},
+                headers={
+                    "X-RapidAPI-Key": rapid,
+                    "X-RapidAPI-Host": "streaming-availability.p.rapidapi.com",
+                },
+            )
+        tracing.set_attrs(s, {"http.response.status_code": r.status_code})
+        if r.status_code >= 400:
+            tracing.failed(s, f"HTTP {r.status_code}")
     r.raise_for_status()
     return r.json()
 

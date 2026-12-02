@@ -79,4 +79,7 @@ elif mode == "youtube_down":
 else:
     raise SystemExit(f"unknown mode {mode}")
 
+from discovery_agent import tracing  # noqa: E402
+
+tracing.setup("catalog-mcp")          # as the real server's main(): TRACING=jaeger exports (Phase 7c)
 mcp_server.mcp.run()
