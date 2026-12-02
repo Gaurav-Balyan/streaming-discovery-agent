@@ -110,18 +110,34 @@ async def lookup_title(req: Request, permissions=tools.DEFAULT_PERMISSIONS) -> d
                     source=_source("streaming-availability"))
 
 
+BATCH_MARGIN_S = 1.0            # stop starting titles this long before the batch budget ends: answer in time
+
+
 async def lookup_titles(req: Request, permissions=tools.DEFAULT_PERMISSIONS) -> dict:
     gate = asyncio.Semaphore(PARALLEL_SEARCHES)
+    loop = asyncio.get_running_loop()
+    # Phase 7: 12 titles, 4 at a time, can take 3 tool timeouts: longer than the batch budget. Titles still
+    # waiting or running near the end get a per-item DEADLINE error, so the found ones are still returned.
+    deadline = loop.time() + config.OPERATION_BUDGET_S["lookup_titles"] - BATCH_MARGIN_S
 
     caller = tools.Caller("operation", req.operation, frozenset(permissions))
 
+    async def search(ex, t: dict):
+        async with gate:
+            return await ex.call("search_title", _title_args(t), caller)
+
     async def one(ex, t: dict) -> dict:
         item = {"title": t["title"], "year": t.get("year") or None}
-        async with gate:
-            try:
-                data = await ex.call("search_title", _title_args(t), caller)
-            except catalog.CatalogError as e:
-                return {**item, "status": "error", "matches": [], "error": error(e.code, e.message)}
+        try:
+            left = deadline - loop.time()
+            if left <= 0:
+                raise TimeoutError
+            data = await asyncio.wait_for(search(ex, t), left)
+        except TimeoutError:
+            return {**item, "status": "error", "matches": [],
+                    "error": error("DEADLINE", "not looked up in time; try this title again")}
+        except catalog.CatalogError as e:
+            return {**item, "status": "error", "matches": [], "error": error(e.code, e.message)}
         matches = clean_matches(data.get("matches"), req.request_id)
         return {**item, "status": "found" if matches else "not_found", "matches": matches, "error": None}
 

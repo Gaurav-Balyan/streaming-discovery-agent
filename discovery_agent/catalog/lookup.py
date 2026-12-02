@@ -95,7 +95,7 @@ async def search_shows(title: str) -> list:
 async def _api_search(title: str) -> list:
     """One Streaming Availability search for India. Returns the raw show list."""
     rapid = config.require("RAPIDAPI_KEY")
-    async with httpx.AsyncClient(timeout=20) as http:
+    async with httpx.AsyncClient(timeout=config.PROVIDER_TIMEOUT) as http:   # budgets.json (Phase 7)
         r = await http.get(
             "https://streaming-availability.p.rapidapi.com/shows/search/title",
             params={"title": title, "country": config.COUNTRY},

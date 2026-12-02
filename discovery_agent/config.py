@@ -4,6 +4,7 @@ Agent B's own configuration. Read from this repository's .env and the environmen
 Only what the Streaming Discovery Agent needs. The catalog settings moved here from Agent A's
 common/config.py in Phase 2 (same names and defaults).
 """
+import json
 import os
 import sys
 from pathlib import Path
@@ -79,11 +80,27 @@ COUNTRY = "in"                                   # streaming availability countr
 STATE_DIR = Path(os.environ.get("STATE_DIR", str(BASE_DIR / ".state")))   # Agent B's own cache + breaker
 CATALOG_CACHE_TTL = _int("CATALOG_CACHE_TTL", 24 * 3600)
 CATALOG_STALE_MAX = _int("CATALOG_STALE_MAX", 7 * 24 * 3600)
-CATALOG_RETRIES = _int("CATALOG_RETRIES", 3)
-CATALOG_BACKOFF = float(os.environ.get("CATALOG_BACKOFF", "0.5"))
+# Phase 7: attempts, backoff and the provider's request timeout come from config/budgets.json (budgets.py
+# checks that they fit inside the tool timeout). The environment can still override them (tests do).
+_BUDGETS = json.loads((BASE_DIR / "config" / "budgets.json").read_text(encoding="utf-8"))
+CATALOG_RETRIES = _int("CATALOG_RETRIES", _BUDGETS["provider"]["attempts"])
+CATALOG_BACKOFF = float(os.environ.get("CATALOG_BACKOFF", str(_BUDGETS["provider"]["backoff_s"])))
+PROVIDER_TIMEOUT = float(os.environ.get("PROVIDER_TIMEOUT", str(_BUDGETS["provider"]["timeout_s"])))
+# Seconds each operation may take before Agent B answers provider_error / DEADLINE itself (server.py).
+OPERATION_BUDGET_S = dict(_BUDGETS["operations"])
 CATALOG_BREAKER_FAILURES = _int("CATALOG_BREAKER_FAILURES", 3)
 CATALOG_BREAKER_RESET = _int("CATALOG_BREAKER_RESET", 60)
 
 # ADR-006: catalog-mcp runs as a stdio subprocess of Agent B. Tests point this at a fake server script.
 CATALOG_MCP_COMMAND = [sys.executable, "-m", "discovery_agent.catalog.mcp_server"]
-CATALOG_CALL_TIMEOUT = _int("CATALOG_CALL_TIMEOUT", 60)   # seconds for one catalog tool call (incl. retries)
+
+# Phase 7b: SYSTEM tests (Agent A's tests/test_with_agent_b.py) run this agent as a real process with the FAKE
+# catalog (tests/fake_catalog_server.py: no RapidAPI, no YouTube). It takes BOTH switches, so a stray
+# CATALOG_FAKE in a real .env does nothing, and it is refused on anything but this PC's loopback address.
+TEST_MODE = os.environ.get("DISCOVERY_TEST_MODE") == "1"
+CATALOG_FAKE = os.environ.get("CATALOG_FAKE", "") if TEST_MODE else ""
+if CATALOG_FAKE:
+    CATALOG_MCP_COMMAND = [sys.executable, str(BASE_DIR / "tests" / "fake_catalog_server.py"), CATALOG_FAKE]
+# The MCP protocol's read timeout for one catalog call: only a backstop. The tool timeout in mcp_tools.json
+# (11 s) cuts a call off first; this catches a server that stops answering altogether.
+CATALOG_CALL_TIMEOUT = _int("CATALOG_CALL_TIMEOUT", 12)

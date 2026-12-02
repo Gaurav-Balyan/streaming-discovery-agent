@@ -1,0 +1,15 @@
+{
+  "version": "1.0.0",
+  "description": "Agent B's time budgets (Phase 7). Every inner limit is shorter than the one around it, so the inner layer answers cleanly instead of being cut off: provider request (x attempts) < tool timeout (config/mcp_tools.json) < operation budget < the caller's deadline. Agent A's deadlines are 15 / 15 / 30 / 45 s (its common/config.py DISCOVERY_TIMEOUTS); a test in Agent A reads this file and fails if a budget here is not below its deadline.",
+  "provider": {
+    "timeout_s": 5,
+    "attempts": 2,
+    "backoff_s": 0.5
+  },
+  "operations": {
+    "lookup_title": 12,
+    "search_youtube": 12,
+    "lookup_titles": 25,
+    "discover": 40
+  }
+}

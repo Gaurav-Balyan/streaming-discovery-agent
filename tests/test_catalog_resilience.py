@@ -51,11 +51,25 @@ def catalog(api, **settings):
 
 
 def test_transient_errors_are_retried_then_cached():
-    api = FakeApi(http_error(503), httpx.ConnectTimeout("slow"), SHOWS)
+    # Phase 7: CATALOG_RETRIES attempts in all (budgets.json: 2), so the last one gets the answer.
+    failures = [http_error(503), httpx.ConnectTimeout("slow")][:config.CATALOG_RETRIES - 1]
+    api = FakeApi(*failures, SHOWS)
     with catalog(api):
         first = asyncio.run(lookup.find_title("The Friend"))
         again = asyncio.run(lookup.find_title("the  FRIEND", "2025"))
-    assert api.calls == 3 and first == again and first[0].ids == {"netflix": FRIEND}
+    assert api.calls == config.CATALOG_RETRIES and first == again and first[0].ids == {"netflix": FRIEND}
+
+
+def test_transient_errors_beyond_the_attempts_are_a_failure():
+    api = FakeApi(*([httpx.ConnectTimeout("slow")] * config.CATALOG_RETRIES), SHOWS)
+    with catalog(api):
+        try:
+            asyncio.run(lookup.find_title("The Friend"))
+        except httpx.ConnectTimeout:
+            pass
+        else:
+            raise AssertionError("more attempts than budgets.json allows")
+    assert api.calls == config.CATALOG_RETRIES
 
 
 def test_a_rate_limit_without_a_short_retry_after_is_not_retried():

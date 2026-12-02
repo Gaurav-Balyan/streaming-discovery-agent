@@ -8,6 +8,9 @@ Started by the tests as the stdio subprocess:   python tests/fake_catalog_server
     bad_data      the provider returns junk: unknown services, malformed ids, 25 matches, a "?" year
     youtube_down  yt-dlp fails
     crash         the server exits before it can answer
+    crash_second  like ok, except that its SECOND start exits at once (the first start is Agent B's startup
+                  check): one failed request, then the next request works again (STATE_DIR keeps the count)
+    slow          like ok, but a title starting with "slow" takes SLOW_S seconds (default 3): budgets (Phase 7)
 stdout is the MCP channel: never print() here.
 """
 import sys
@@ -25,6 +28,16 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "ok"
 
 if mode == "crash":
     sys.exit(3)
+if mode == "crash_second":
+    import os
+    import tempfile
+    counter = Path(os.environ.get("STATE_DIR") or tempfile.gettempdir()) / "fake_catalog_starts"
+    counter.parent.mkdir(parents=True, exist_ok=True)
+    starts = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(starts))
+    if starts == 2:
+        sys.exit(3)
+    mode = "ok"
 
 youtube.find_videos = fixtures.find_videos
 if mode == "ok":
@@ -49,6 +62,16 @@ elif mode == "bad_data":
         rows += [lookup.Match(f"Filler {i}", "2019", {"netflix": str(1000 + i)}) for i in range(25)]
         return rows
     lookup.find_title = junk
+elif mode == "slow":
+    import asyncio
+    import os
+
+    async def slow_search(title, year=None, only=None):
+        if title.lower().startswith("slow"):
+            await asyncio.sleep(float(os.environ.get("SLOW_S", "3")))
+            return [lookup.Match("Slow One", "2020", {"netflix": "424242"})]
+        return await fixtures.search(title, year, only)
+    lookup.find_title = slow_search
 elif mode == "youtube_down":
     def broken(query, limit=3):
         raise RuntimeError("yt-dlp: unable to extract")

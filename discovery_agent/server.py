@@ -19,10 +19,12 @@ Task outcomes (contract §4):
     search_youtube (Phase 2, no model)-> task COMPLETED, result outcome ok | rate_limited | provider_error
     discover (Phase 2b, Groq model)   -> task COMPLETED, result + untrusted `answer` text artifact
     a result that breaks the schema   -> task FAILED     (INTERNAL_ERROR: never sent)
+    operation over its budget         -> task COMPLETED, result outcome "provider_error" (DEADLINE; budgets.py)
     unexpected crash                  -> task FAILED     (INTERNAL_ERROR; no internals in the message)
 
 Run: python -m discovery_agent      (127.0.0.1:DISCOVERY_PORT, default 8010)
 """
+import asyncio
 import logging
 
 from a2a.helpers import (get_data_parts, new_data_part, new_task_from_user_message, new_text_message,
@@ -39,7 +41,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from discovery_agent import auth, config, discover, operations, skills, tools
+from discovery_agent import auth, budgets, config, discover, operations, skills, tools
 from discovery_agent.contract import (CONTRACT, OPERATIONS, ContractError, envelope, error, parse_request,
                                       validate_result)
 
@@ -118,11 +120,18 @@ class DiscoveryExecutor(AgentExecutor):
             return
         auth.audit("allowed", **who)
         answer = None
+        budget = config.OPERATION_BUDGET_S[request.operation]       # Phase 7: below the caller's deadline
         try:
             if request.operation == "discover":
-                result, answer = await discover.discover(request, caller_policy.permissions)
+                result, answer = await asyncio.wait_for(discover.discover(request, caller_policy.permissions), budget)
             else:
-                result = await operations.HANDLERS[request.operation](request, caller_policy.permissions)
+                result = await asyncio.wait_for(
+                    operations.HANDLERS[request.operation](request, caller_policy.permissions), budget)
+        except TimeoutError:
+            # Out of time: ANSWER (a clean result the caller can explain) rather than make the caller time out.
+            log.warning("request_id=%s operation=%s: budget of %gs used up", request.request_id, request.operation, budget)
+            result, answer = envelope(request.operation, request.request_id, "provider_error", error=error(
+                "DEADLINE", f"Agent B ran out of time ({budget:g}s); try again later")), None
         except Exception:  # noqa: BLE001
             log.exception("request_id=%s operation=%s: unexpected error", request.request_id, request.operation)
             await updater.update_status(state=TaskState.TASK_STATE_FAILED,
@@ -187,6 +196,12 @@ def main():
         tool_cfg = tools.tool_config()                 # fail closed: invalid mcp_tools.json stops the start
     except tools.ToolConfigError as e:
         raise SystemExit(f"tool configuration error: {e}") from None
+    try:                                               # Phase 7: the time limits must nest, or no start
+        problems = budgets.check(budgets.load(), {n: s.timeout_s for n, s in tool_cfg.tools.items()})
+    except budgets.BudgetError as e:
+        raise SystemExit(f"budget configuration error: {e}") from None
+    if problems:
+        raise SystemExit("time budgets do not nest:\n  " + "\n  ".join(problems))
     import asyncio
     problems = asyncio.run(tools.verify_server(tool_cfg))   # configured tools must match the live server
     if problems:
@@ -194,10 +209,17 @@ def main():
     url = f"http://{host}:{config.PORT}"
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)      # JWKS fetches: no URLs with noise in the log
+    if config.CATALOG_FAKE:
+        if host not in config.LOCAL_ONLY_HOSTS:
+            raise SystemExit("CATALOG_FAKE (test mode) is refused unless Agent B listens on 127.0.0.1")
+        print(f"TEST MODE: fake catalog ({config.CATALOG_FAKE}); no real titles or videos", flush=True)
     print(f"{config.AGENT_NAME} (A2A, {CONTRACT}) on {url}  card: {url}/.well-known/agent-card.json  "
           f"(this PC only; tokens from {config.OIDC_ISSUER}, audience {config.AUDIENCE})", flush=True)
     print("callers: " + ", ".join(f"{name} {sorted(p.operations)}" for name, p in access.callers.items()), flush=True)
     print("skills: " + ", ".join(f"{m.name} {m.version} {list(m.tools)}" for m in loaded), flush=True)
     print(f"tools (mcp_tools.json {tool_cfg.version}, verified against catalog-mcp): "
           + ", ".join(sorted(tool_cfg.tools)), flush=True)
+    print("budgets (budgets.json): " + ", ".join(f"{op} {s:g}s" for op, s in config.OPERATION_BUDGET_S.items())
+          + f"; tool timeouts {', '.join(f'{n} {s.timeout_s:g}s' for n, s in sorted(tool_cfg.tools.items()))}",
+          flush=True)
     uvicorn.run(build_app(url), host=host, port=config.PORT, log_level="warning")
