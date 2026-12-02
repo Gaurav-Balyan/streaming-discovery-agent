@@ -116,6 +116,9 @@ def test_lookup_titles_runs_at_most_four_searches_at_once(catalog_mode, monkeypa
     running, peak = [0], [0]
 
     class Session:
+        async def list_tools(self):
+            return {}
+
         async def call(self, tool, args):
             running[0] += 1
             peak[0] = max(peak[0], running[0])

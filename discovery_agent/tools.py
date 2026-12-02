@@ -29,12 +29,13 @@ PERMISSIONS
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from discovery_agent import config, skills, tracing
+from discovery_agent import config, requestlog, skills, tracing
 from discovery_agent.catalog import client as catalog
 from discovery_agent.catalog.client import CatalogError
 from discovery_agent.contract import OPERATIONS, first_problem
@@ -232,8 +233,19 @@ class ToolExecutor:
         async with self._lock:
             if spec.handler not in self._sessions:
                 ctx = KNOWN_HANDLERS[spec.handler]()
-                self._sessions[spec.handler] = await ctx.__aenter__()      # CatalogError if it cannot start
+                started = time.monotonic()
+                session = await ctx.__aenter__()                            # CatalogError if it cannot start
                 self._contexts.append(ctx)
+                # The MCP handshake happens on the first request: do it here (a tools/list, a few ms), so a
+                # server that starts but cannot answer fails here, and the log shows what a start REALLY costs.
+                try:
+                    await asyncio.wait_for(session.list_tools(), spec.timeout_s)
+                except Exception as e:  # noqa: BLE001
+                    raise CatalogError("CATALOG_UNAVAILABLE",
+                                       f"the catalog service started but did not answer ({type(e).__name__})") from e
+                self._sessions[spec.handler] = session
+                requestlog.add("catalog_starts")                            # Phase 7d: what a start costs
+                requestlog.add("catalog_start_ms", (time.monotonic() - started) * 1000)
             return self._sessions[spec.handler]
 
     async def ensure(self, tool_ids) -> None:
@@ -260,6 +272,7 @@ class ToolExecutor:
         return spec
 
     async def call(self, tool: str, args: dict, caller: Caller) -> dict:
+        requestlog.add("tool_calls")
         # Phase 7c: one span per tool call; the MCP SDK carries this trace on to catalog-mcp (in _meta).
         with tracing.span(f"tool {tool}", {"tool.name": tool, "tool.caller": f"{caller.kind}:{caller.name}",
                                            "tool.args": args if tracing.content_allowed() else None}) as s:

@@ -29,6 +29,8 @@ AUDIENCE = "discovery-agent"
 # Agent B listens on this PC only until Phase 8 adds TLS; tokens alone are not enough on a network.
 LOCAL_ONLY_HOSTS = {"127.0.0.1"}
 HOST = os.environ.get("DISCOVERY_HOST", "127.0.0.1")
+# Phase 7d: one JSON line per request (requestlog.py). Empty = no file (the console line stays).
+REQUEST_LOG = os.environ.get("REQUEST_LOG", str(BASE_DIR / "logs" / "requests.jsonl"))
 PORT = int(os.environ.get("DISCOVERY_PORT", "8010"))   # Agent A uses 8001-8004
 
 
@@ -88,6 +90,7 @@ CATALOG_BACKOFF = float(os.environ.get("CATALOG_BACKOFF", str(_BUDGETS["provider
 PROVIDER_TIMEOUT = float(os.environ.get("PROVIDER_TIMEOUT", str(_BUDGETS["provider"]["timeout_s"])))
 # Seconds each operation may take before Agent B answers provider_error / DEADLINE itself (server.py).
 OPERATION_BUDGET_S = dict(_BUDGETS["operations"])
+CATALOG_CLOSE_S = float(_BUDGETS["close_s"])       # closing a catalog-mcp left busy by an abandoned call
 CATALOG_BREAKER_FAILURES = _int("CATALOG_BREAKER_FAILURES", 3)
 CATALOG_BREAKER_RESET = _int("CATALOG_BREAKER_RESET", 60)
 

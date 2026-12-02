@@ -110,7 +110,9 @@ async def lookup_title(req: Request, permissions=tools.DEFAULT_PERMISSIONS) -> d
                     source=_source("streaming-availability"))
 
 
-BATCH_MARGIN_S = 1.0            # stop starting titles this long before the batch budget ends: answer in time
+# Stop waiting for titles this long before the batch budget ends: closing a catalog-mcp left busy by an abandoned
+# title takes up to close_s (budgets.json), and the answer must still leave in time.
+BATCH_MARGIN_S = config.CATALOG_CLOSE_S + 1.0
 
 
 async def lookup_titles(req: Request, permissions=tools.DEFAULT_PERMISSIONS) -> dict:

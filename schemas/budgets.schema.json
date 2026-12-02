@@ -3,31 +3,85 @@
   "$id": "budgets.schema.json",
   "title": "Agent B time budgets",
   "type": "object",
-  "required": ["version", "description", "provider", "operations"],
+  "required": [
+    "version",
+    "description",
+    "provider",
+    "close_s",
+    "operations"
+  ],
   "additionalProperties": false,
   "properties": {
-    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
-    "description": {"type": "string"},
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "description": {
+      "type": "string"
+    },
     "provider": {
       "type": "object",
-      "required": ["timeout_s", "attempts", "backoff_s"],
+      "required": [
+        "timeout_s",
+        "attempts",
+        "backoff_s"
+      ],
       "additionalProperties": false,
       "properties": {
-        "timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 60},
-        "attempts": {"type": "integer", "minimum": 1, "maximum": 5},
-        "backoff_s": {"type": "number", "minimum": 0, "maximum": 10}
+        "timeout_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 60
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "backoff_s": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        }
       }
     },
     "operations": {
       "type": "object",
-      "required": ["lookup_title", "lookup_titles", "search_youtube", "discover"],
+      "required": [
+        "lookup_title",
+        "lookup_titles",
+        "search_youtube",
+        "discover"
+      ],
       "additionalProperties": false,
       "properties": {
-        "lookup_title": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
-        "lookup_titles": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
-        "search_youtube": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
-        "discover": {"type": "number", "exclusiveMinimum": 0, "maximum": 120}
+        "lookup_title": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 120
+        },
+        "lookup_titles": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 120
+        },
+        "search_youtube": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 120
+        },
+        "discover": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 120
+        }
       }
+    },
+    "close_s": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 10,
+      "description": "Time allowed for closing a catalog-mcp whose call was abandoned (the MCP client waits for it to exit)."
     }
   }
 }

@@ -26,15 +26,16 @@ def test_the_shipped_budgets_are_valid_and_nest():
 
 def test_a_provider_slower_than_the_tool_timeout_is_refused():
     b = copy.deepcopy(budgets.load())
-    b["provider"]["timeout_s"] = 6                    # 6 x 2 + 0.5 = 12.5 s, the tool timeout is 11 s
+    b["provider"]["timeout_s"] = 5                    # 5 x 2 + 0.5 = 10.5 s, the tool timeout is 9.5 s
     problems = budgets.check(b, shipped_tool_timeouts())
     assert problems and "search_title's timeout" in problems[0], problems
 
 
 def test_a_tool_timeout_not_below_the_operation_budget_is_refused():
     b = budgets.load()
-    problems = budgets.check(b, {"search_title": 11, "search_youtube": 12})   # == the search_youtube budget
-    assert any("search_youtube's timeout 12s is not below the search_youtube budget" in p for p in problems), problems
+    problems = budgets.check(b, {"search_title": 9.5, "search_youtube": 10})   # 10 + 2 (close) == the 12 s budget
+    assert any("search_youtube's timeout 10s + closing catalog-mcp 2s is not below the search_youtube budget" in p
+               for p in problems), problems
 
 
 def test_an_invalid_budgets_file_is_refused(tmp_path):
@@ -69,9 +70,9 @@ def test_an_operation_over_its_budget_answers_deadline_itself(catalog_mode, monk
 
 def test_a_batch_returns_what_it_found_and_marks_the_rest_deadline(catalog_mode, monkeypatch):
     catalog_mode("slow")
-    monkeypatch.setenv("SLOW_S", "8")                               # "Slow..." takes 8 s
-    monkeypatch.setitem(config.OPERATION_BUDGET_S, "lookup_titles", 5)     # 4 s for titles (1 s margin),
-    # incl. starting catalog-mcp: plenty for The Friend, never enough for the slow one
+    monkeypatch.setenv("SLOW_S", "30")                              # "Slow..." takes 30 s
+    monkeypatch.setitem(config.OPERATION_BUDGET_S, "lookup_titles", 10)    # 7 s for titles (3 s margin: close
+    # the busy catalog-mcp + answer), incl. starting it (2-3 s on a busy machine): plenty for The Friend
     r = ask("lookup_titles", titles=[{"title": "The Friend", "year": "2025"}, {"title": "Slow Title"}])
     assert r["outcome"] == "ok", r
     friend, slow = r["data"]["items"]

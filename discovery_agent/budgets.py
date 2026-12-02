@@ -4,7 +4,9 @@ Phase 7: Agent B's time budgets, from config/budgets.json (schema: schemas/budge
 Every inner limit is shorter than the one around it, so the inner layer ANSWERS (a clean rate_limited /
 provider_error result) instead of being cut off by the outer one:
 
-    provider request x attempts (+ backoff)  <  tool timeout (mcp_tools.json)  <  operation budget  <  caller deadline
+    provider request x attempts (+ backoff)  <  tool timeout (mcp_tools.json)
+    tool timeout + close_s                   <  operation budget  <  caller deadline
+    (close_s: an abandoned call leaves catalog-mcp busy; closing it takes up to ~2 s, measured in Phase 7d)
 
 check() proves the first two '<' at startup (the server refuses to start otherwise, like an invalid
 mcp_tools.json). The last '<' is the CALLER's side: Agent A has a test that reads this file.
@@ -59,10 +61,12 @@ def check(b: dict, tool_timeouts: dict[str, float]) -> list[str]:
         if tool == "search_title" and not worst < t:
             problems.append(f"provider worst case {worst:g}s (timeout x attempts + backoff) is not below "
                             f"{tool}'s timeout {t:g}s")
+    close = b["close_s"]
     for op, budget in sorted(b["operations"].items()):
         for tool in OPERATION_TOOLS[op]:
-            if tool in tool_timeouts and not tool_timeouts[tool] < budget:
-                problems.append(f"{tool}'s timeout {tool_timeouts[tool]:g}s is not below the {op} budget {budget:g}s")
+            if tool in tool_timeouts and not tool_timeouts[tool] + close < budget:
+                problems.append(f"{tool}'s timeout {tool_timeouts[tool]:g}s + closing catalog-mcp {close:g}s is not "
+                                f"below the {op} budget {budget:g}s")
     return problems
 
 

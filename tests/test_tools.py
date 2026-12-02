@@ -140,6 +140,9 @@ class FakeSession:
     def __init__(self, *script):
         self.script, self.calls = list(script), []
 
+    async def list_tools(self):           # the handshake ToolExecutor makes when it starts a server
+        return {}
+
     async def call(self, tool, args):
         self.calls.append((tool, args))
         item = self.script.pop(0) if len(self.script) > 1 else self.script[0]

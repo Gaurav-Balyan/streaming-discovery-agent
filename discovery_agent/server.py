@@ -41,7 +41,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from discovery_agent import auth, budgets, config, discover, operations, skills, tools, tracing
+from discovery_agent import auth, budgets, config, discover, operations, requestlog, skills, tools, tracing
 from discovery_agent.contract import (CONTRACT, OPERATIONS, ContractError, envelope, error, parse_request,
                                       validate_result)
 
@@ -74,6 +74,15 @@ def agent_card(url: str) -> AgentCard:
 
 class DiscoveryExecutor(AgentExecutor):
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+        # Phase 7d: one JSON line per request (requestlog.py), whatever the way out.
+        stats, f = requestlog.begin(), {}
+        try:
+            await self._execute(context, event_queue, f)
+        finally:
+            requestlog.write(stats, trace_id=tracing.trace_id(), **f)
+
+    async def _execute(self, context: RequestContext, event_queue: EventQueue, f: dict) -> None:
+        """f: the fields of this request's log line, filled in on the way."""
         task = context.current_task or new_task_from_user_message(context.message)
         if not context.current_task:
             await event_queue.enqueue_event(task)
@@ -81,11 +90,13 @@ class DiscoveryExecutor(AgentExecutor):
         await updater.update_status(state=TaskState.TASK_STATE_WORKING)
         caller = (context.call_context.state.get("caller") if context.call_context else None)
         if caller is None:                          # the middleware guarantees one; never trust its absence
+            f.update(outcome="rejected", code="UNAUTHENTICATED")
             auth.audit("denied", code="UNAUTHENTICATED")
             await updater.update_status(state=TaskState.TASK_STATE_REJECTED,
                                         message=new_text_message("UNAUTHENTICATED: no verified caller"))
             return
         caller_policy = auth.policy().callers.get(caller.client)
+        f["caller"] = caller.client
         try:
             data = get_data_parts(context.message.parts)
             if len(data) != 1:
@@ -93,33 +104,40 @@ class DiscoveryExecutor(AgentExecutor):
             request = parse_request(data[0])
         except ContractError as e:
             if e.code == "UNSUPPORTED_CONTRACT":
+                f.update(outcome="rejected", code=e.code)
                 await updater.update_status(state=TaskState.TASK_STATE_REJECTED,
                                             message=new_text_message(f"{e.code}: {e.message}"))
                 return
             result = envelope(e.request.get("operation"), e.request.get("request_id"), "invalid_input",
                               error=error(e.code, e.message))
+            f.update(operation=result["operation"], request_id=result["request_id"], outcome="invalid_input", code=e.code)
             await self._complete(updater, result)
             return
         except Exception:  # noqa: BLE001   never a hang, never internals in the reply
             log.exception("unexpected error while reading the request")
+            f.update(outcome="failed", code="INTERNAL_ERROR")
             await updater.update_status(state=TaskState.TASK_STATE_FAILED,
                                         message=new_text_message("INTERNAL_ERROR: the request could not be processed"))
             return
 
         who = {"client": caller.client, "operation": request.operation, "request_id": request.request_id}
+        f.update(operation=request.operation, request_id=request.request_id)
         if caller_policy is None or request.operation not in caller_policy.operations:
+            f.update(outcome="rejected", code="FORBIDDEN_OPERATION")
             auth.audit("denied", code="FORBIDDEN_OPERATION", **who)
             await updater.update_status(state=TaskState.TASK_STATE_REJECTED, message=new_text_message(
                 f"FORBIDDEN_OPERATION: {caller.client} may not use {request.operation}"))
             return
         if request.operation == "discover" and not auth.limiter.allow(caller.client, "discover",
                                                                       caller_policy.discover_per_minute):
+            f.update(outcome="rate_limited", code="CALLER_RATE_LIMITED")
             auth.audit("denied", code="CALLER_RATE_LIMITED", **who)
             await self._complete(updater, envelope(request.operation, request.request_id, "rate_limited",
                                                    error=error("CALLER_RATE_LIMITED", "too many discover requests")))
             return
         auth.audit("allowed", **who)
         budget = config.OPERATION_BUDGET_S[request.operation]       # Phase 7: below the caller's deadline
+        f["budget_s"] = budget
         with tracing.span(f"operation {request.operation}",
                           {"discovery.operation": request.operation, "discovery.request_id": request.request_id,
                            "discovery.caller": caller.client, "discovery.budget_s": budget}) as op_span:
@@ -133,9 +151,14 @@ class DiscoveryExecutor(AgentExecutor):
                 if result["outcome"] != "ok":
                     tracing.failed(op_span, f"{result['outcome']} {err.get('code', '')}")
         if result is None:
+            f.update(outcome="failed", code="INTERNAL_ERROR")
             await updater.update_status(state=TaskState.TASK_STATE_FAILED,
                                         message=new_text_message("INTERNAL_ERROR: the request could not be processed"))
             return
+        f.update(outcome=result["outcome"], code=(result.get("error") or {}).get("code"))
+        items = (result.get("data") or {}).get("items")
+        if items is not None:                       # a batch: how many titles, how many per-item errors
+            f.update(items=len(items), errors=sum(i["status"] == "error" for i in items))
         log.info("request_id=%s operation=%s outcome=%s", request.request_id, request.operation, result["outcome"])
         await self._complete(updater, result, answer)
 
@@ -228,6 +251,8 @@ def main():
         raise SystemExit("tool configuration does not match the catalog server:\n  " + "\n  ".join(problems))
     url = f"http://{host}:{config.PORT}"
     traced = tracing.setup(config.AGENT_NAME)          # Phase 7c: TRACING=jaeger exports spans (OTLP)
+    if config.REQUEST_LOG:
+        requestlog.to_file(config.REQUEST_LOG)         # Phase 7d: one JSON line per request
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)      # JWKS fetches: no URLs with noise in the log
     if config.CATALOG_FAKE:

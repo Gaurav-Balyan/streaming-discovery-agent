@@ -38,7 +38,7 @@ import openai
 from agents import Agent, FunctionTool, ModelSettings, RunHooks, Runner
 from agents.exceptions import MaxTurnsExceeded, ModelBehaviorError
 
-from discovery_agent import config, runtime, skills, tools, tracing
+from discovery_agent import config, requestlog, runtime, skills, tools, tracing
 from discovery_agent.catalog.client import CatalogError
 from discovery_agent.contract import Request, envelope, error
 from discovery_agent.operations import MAX_MATCHES, MAX_VIDEOS, _source, clean_matches, clean_videos
@@ -82,6 +82,7 @@ class ModelCallSpans(RunHooks):
 
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
         self.model_calls += 1
+        requestlog.add("model_calls")
         s = tracing.tracer.start_span(f"chat {config.GROQ_MODEL or 'model'}")
         tracing.set_attrs(s, {"gen_ai.system": "groq", "gen_ai.request.model": config.GROQ_MODEL,
                               "gen_ai.agent.name": agent.name, "gen_ai.call": self.model_calls})
@@ -174,6 +175,7 @@ async def discover(req: Request, permissions=tools.DEFAULT_PERMISSIONS) -> tuple
     if missing:
         return _failure(req, "provider_error", "MISCONFIGURED", f"the model is not configured ({', '.join(missing)})")
     route = plan(req.params["question"])
+    requestlog.note(skills=route["skills"])
     log.info("request_id=%s discover route: skills=%s (%s) tools=%s max_turns=%d instructions=%d chars",
              req.request_id, route["skills"], route["reason"], route["tools"], route["max_turns"],
              len(route["instructions"]))

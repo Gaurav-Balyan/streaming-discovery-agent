@@ -89,6 +89,18 @@ With `TRACING=jaeger` (in `.env` or the window), Agent B sends its spans to Jaeg
 catalog-mcp's, carried over MCP) join Agent A's trace: one trace from Agent A's graph down to the catalog lookup.
 Services in Jaeger: `streaming-discovery-agent`, `catalog-mcp`.
 
+## Numbers (Phase 7d)
+
+Each A2A request that reaches Agent B's executor is one JSON line in `logs/requests.jsonl` (`REQUEST_LOG`;
+empty = none): request_id, trace_id, caller, operation, outcome, code, duration, tool calls, model calls,
+catalog-mcp starts and their cost. Ids, codes, counts and times only. Refusals before that (401/403/429) are
+in the audit log. Per operation, p50 / p95 / max and error rates:
+
+```powershell
+python scripts/latency_report.py
+python scripts/latency_report.py --since 2026-12-02
+```
+
 ## Test
 
 ```powershell
