@@ -8,6 +8,14 @@ Caller authentication and authorization for Agent B's A2A endpoint (Phase 5; ADR
                                                                issuer unreachable -> 503 (not a bad token)
       3. required scope (discovery-agent)                      missing           -> 403
       4. azp is a configured caller (config/access.json)       e.g. a user token -> 403
+
+    Phase 8a, any OpenID Connect issuer (Keycloak at home, Microsoft Entra ID in Azure):
+      * the JWKS address comes from the issuer's discovery document (/.well-known/openid-configuration), whose
+        "issuer" must equal the configured one;
+      * the "required scope" may arrive as a scope (Keycloak "scope", Entra delegated "scp") or as an app role
+        (Entra "roles": what a client-credentials token from Entra carries);
+      * the caller is "azp" (Keycloak, Entra v2), mapped to a caller NAME by the access file: a caller's
+        client_id (or client_id_env, read at start) may differ from its name (Entra ids are GUIDs).
       5. per-caller rate limit (requests_per_minute)                             -> 429
     then, in the executor (server.py), with the operation known:
       6. operation allowed for this caller                     else task REJECTED (FORBIDDEN_OPERATION)
@@ -20,9 +28,12 @@ Every decision is written as one audit line (logger "discovery_agent.audit"); to
 
 Token checks are copied from Agent A's common/auth.py TokenVerifier (ADR-002: no shared package).
 """
+import dataclasses
 import json
 import logging
+import os
 import time
+import urllib.request
 from collections import defaultdict, deque
 from dataclasses import dataclass
 
@@ -41,7 +52,8 @@ audit_log = logging.getLogger("discovery_agent.audit")
 
 ALGORITHMS = ["RS256"]          # never "none", never HS256
 LEEWAY_SECONDS = 30
-ACCESS_FILE = config.BASE_DIR / "config" / "access.json"
+ACCESS_FILE = config.ACCESS_FILE
+DISCOVERY_TIMEOUT_S = 5
 ACCESS_SCHEMA = json.loads((config.BASE_DIR / "schemas" / "access.schema.json").read_text(encoding="utf-8"))
 Draft202012Validator.check_schema(ACCESS_SCHEMA)
 
@@ -83,18 +95,44 @@ class CallerPolicy:
 @dataclass(frozen=True)
 class AccessPolicy:
     required_scope: str
-    callers: dict
+    callers: dict           # caller NAME -> CallerPolicy
+    client_ids: dict = dataclasses.field(default_factory=dict)   # token azp -> caller NAME
+
+    def __post_init__(self):
+        if not self.client_ids:                             # none given: each caller's id is its name
+            object.__setattr__(self, "client_ids", {name: name for name in self.callers})
+
+
+def discover_jwks_uri(issuer: str) -> str:
+    """The issuer's JWKS address, from its OpenID Connect discovery document. Unreachable -> the same error as
+    an unreachable JWKS (503, infrastructure); a document for ANOTHER issuer -> refused (misconfiguration)."""
+    url = f"{issuer}/.well-known/openid-configuration"
+    try:
+        with urllib.request.urlopen(url, timeout=DISCOVERY_TIMEOUT_S) as r:     # noqa: S310 (configured https/localhost)
+            doc = json.loads(r.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        raise jwt.PyJWKClientConnectionError(f"cannot read {url}: {type(e).__name__}") from None
+    if doc.get("issuer", "").rstrip("/") != issuer:
+        raise jwt.PyJWKClientConnectionError(f"{url} names another issuer ({doc.get('issuer')!r})")
+    jwks_uri = doc.get("jwks_uri", "")
+    local = issuer.startswith(("http://localhost", "http://127.0.0.1"))
+    if not (jwks_uri.startswith("https://") or (local and jwks_uri.startswith("http://"))):
+        raise jwt.PyJWKClientConnectionError(f"{url}: unusable jwks_uri {jwks_uri!r}")
+    return jwks_uri
 
 
 class TokenVerifier:
     """Checks a JWT for ONE audience. `key_for_token`: token -> public key (default: the issuer's JWKS)."""
 
-    def __init__(self, audience: str, issuer: str, key_for_token=None):
-        self.audience, self.issuer = audience, issuer
-        if key_for_token is None:
-            jwks = jwt.PyJWKClient(f"{issuer}/protocol/openid-connect/certs", cache_keys=True)
-            key_for_token = lambda token: jwks.get_signing_key_from_jwt(token).key  # noqa: E731
-        self._key_for_token = key_for_token
+    def __init__(self, audience, issuer: str, key_for_token=None):
+        self.audience, self.issuer = audience, issuer        # audience: one string or a list of accepted ones
+        self._jwks = None
+        self._key_for_token = key_for_token or self._issuer_key
+
+    def _issuer_key(self, token: str):
+        if self._jwks is None:                               # found once; a failed lookup is tried again next time
+            self._jwks = jwt.PyJWKClient(discover_jwks_uri(self.issuer), cache_keys=True)
+        return self._jwks.get_signing_key_from_jwt(token).key
 
     def verify(self, token: str) -> VerifiedCaller:
         try:
@@ -111,7 +149,7 @@ class TokenVerifier:
         except jwt.ExpiredSignatureError as e:
             raise AuthError(AuthError.EXPIRED, str(e)) from None
         except jwt.InvalidAudienceError:
-            raise AuthError(AuthError.WRONG_AUDIENCE, f"token is not for {self.audience}") from None
+            raise AuthError(AuthError.WRONG_AUDIENCE, "token is not for this API") from None
         except jwt.InvalidIssuerError as e:
             raise AuthError(AuthError.WRONG_ISSUER, str(e)) from None
         except jwt.MissingRequiredClaimError as e:
@@ -121,8 +159,11 @@ class TokenVerifier:
             raise AuthError(AuthError.BAD_SIGNATURE, str(e)) from None
         except jwt.DecodeError as e:
             raise AuthError(AuthError.MALFORMED, str(e)) from None
+        roles = claims.get("roles") or []
+        granted = (set(str(claims.get("scope", "")).split()) | set(str(claims.get("scp", "")).split())
+                   | {str(r) for r in (roles if isinstance(roles, list) else [])})
         return VerifiedCaller(client=str(claims.get("azp", "")), subject=str(claims["sub"]),
-                              scopes=frozenset(str(claims.get("scope", "")).split()), expires_at=int(claims["exp"]))
+                              scopes=frozenset(granted), expires_at=int(claims["exp"]))
 
 
 def load_policy(path=None) -> AccessPolicy:
@@ -139,7 +180,18 @@ def load_policy(path=None) -> AccessPolicy:
     callers = {name: CallerPolicy(frozenset(c["operations"]), frozenset(c["permissions"]),
                                   c["rate_limit"]["requests_per_minute"], c["rate_limit"]["discover_per_minute"])
                for name, c in raw["callers"].items()}
-    return AccessPolicy(raw["required_scope"], callers)
+    client_ids = {}
+    for name, c in raw["callers"].items():
+        if "client_id_env" in c:                            # fail closed: no id, no start
+            cid = os.environ.get(c["client_id_env"], "").strip()
+            if not cid:
+                raise AccessConfigError(f"{path.name}: caller {name}: {c['client_id_env']} is not set")
+        else:
+            cid = c.get("client_id", name)
+        if cid in client_ids:
+            raise AccessConfigError(f"{path.name}: client id of {name} is also {client_ids[cid]}'s")
+        client_ids[cid] = name
+    return AccessPolicy(raw["required_scope"], callers, client_ids)
 
 
 class RateLimiter:
@@ -177,7 +229,7 @@ limiter = RateLimiter()
 def verifier() -> TokenVerifier:
     global _verifier
     if _verifier is None:
-        _verifier = TokenVerifier(config.AUDIENCE, config.OIDC_ISSUER)
+        _verifier = TokenVerifier(list(config.AUDIENCES), config.OIDC_ISSUER)
     return _verifier
 
 
@@ -232,10 +284,12 @@ class AuthMiddleware:
         if pol.required_scope not in caller.scopes:
             audit("denied", status=403, code="MISSING_SCOPE", client=caller.client)
             return _deny(403, "MISSING_SCOPE", f"the token lacks scope {pol.required_scope}"), None
-        cp = pol.callers.get(caller.client)
-        if cp is None:
+        name = pol.client_ids.get(caller.client)
+        if name is None:
             audit("denied", status=403, code="CALLER_NOT_ALLOWED", client=caller.client)
             return _deny(403, "CALLER_NOT_ALLOWED", "this client may not call Agent B"), None
+        caller = dataclasses.replace(caller, client=name)   # from here on: the caller's NAME (logs, policy)
+        cp = pol.callers[name]
         if not limiter.allow(caller.client, "all", cp.requests_per_minute):
             audit("denied", status=429, code="CALLER_RATE_LIMITED", client=caller.client)
             return _deny(429, "CALLER_RATE_LIMITED", "too many requests; slow down"), None

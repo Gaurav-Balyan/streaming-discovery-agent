@@ -1,0 +1,23 @@
+{
+  "version": "1.0.0",
+  "description": "Phase 8: callers when Agent B runs in Azure and tokens come from Microsoft Entra ID (ACCESS_FILE=config/access.azure.json). The token must carry the app role Discovery.Call; the caller is identified by its Entra application (client) id, given at start in CONCIERGE_AGENT_CLIENT_ID.",
+  "required_scope": "Discovery.Call",
+  "callers": {
+    "concierge-agent": {
+      "client_id_env": "CONCIERGE_AGENT_CLIENT_ID",
+      "operations": [
+        "lookup_title",
+        "lookup_titles",
+        "search_youtube",
+        "discover"
+      ],
+      "permissions": [
+        "catalog:read"
+      ],
+      "rate_limit": {
+        "requests_per_minute": 120,
+        "discover_per_minute": 20
+      }
+    }
+  }
+}

@@ -22,9 +22,15 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "")
 GROQ_BASE_URL = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
 
-# Phase 5 (ADR-005): callers authenticate with a Keycloak token for this audience.
-OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "http://localhost:8080/realms/household")
-AUDIENCE = "discovery-agent"
+# Phase 5 (ADR-005): callers authenticate with a token for this audience. Phase 8a: from any OpenID Connect
+# issuer: Keycloak at home (the default), or Microsoft Entra ID when Agent B runs in Azure
+# (OIDC_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0). Signing keys come from the issuer's discovery
+# document. DISCOVERY_AUDIENCE: the accepted audiences, comma-separated (Entra v2 tokens carry the API's client id).
+OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "http://localhost:8080/realms/household").rstrip("/")
+AUDIENCES = tuple(a.strip() for a in os.environ.get("DISCOVERY_AUDIENCE", "discovery-agent").split(",") if a.strip())
+AUDIENCE = AUDIENCES[0]
+# Who may call, and what they may do. Phase 8a: config/access.azure.json for Entra (ACCESS_FILE).
+ACCESS_FILE = BASE_DIR / os.environ.get("ACCESS_FILE", "config/access.json")
 
 # Agent B listens on this PC only until Phase 8 adds TLS; tokens alone are not enough on a network.
 LOCAL_ONLY_HOSTS = {"127.0.0.1"}
