@@ -3,6 +3,7 @@ Phase 7d: ONE JSON line per A2A request that reached Agent B's executor, in logs
 
     {"ts", "request_id", "trace_id", "caller", "operation", "outcome", "code", "duration_ms",
      "budget_s", "tool_calls", "model_calls", "skills", "catalog_starts", "catalog_start_ms", "items", "errors"}
+    and "catalog_restarts" when the kept catalog-mcp (ADR-010) was replaced during the request.
 
 Ids, codes, counts and times only: never a token, the question or a title. Refusals before the executor
 (401/403/429 in the middleware) are in the audit log already (auth.audit), also one JSON line each.

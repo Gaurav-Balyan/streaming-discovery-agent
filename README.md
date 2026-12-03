@@ -101,6 +101,12 @@ python scripts/latency_report.py
 python scripts/latency_report.py --since 2026-12-02
 ```
 
+**One catalog-mcp for all requests (ADR-010, Phase 7f).** By default (`CATALOG_SESSION=warm`) Agent B starts
+catalog-mcp on the first request that needs it and keeps it; later requests skip the start (1.2 s on Windows).
+If it dies, the next call starts a new one and is retried once; after 2 tool timeouts in a row it is replaced.
+The report's `started` column shows how many requests paid for a start. `CATALOG_SESSION=per_request` gives
+the old behaviour (one catalog-mcp per request).
+
 ## Evals (Phase 7e)
 
 What `discover` does with a question, against the REAL model (Groq) and the FAKE catalog: which skills it

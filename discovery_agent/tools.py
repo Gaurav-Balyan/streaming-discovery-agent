@@ -35,9 +35,9 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from discovery_agent import config, requestlog, skills, tracing
+from discovery_agent import config, requestlog, skills, tracing, warm
 from discovery_agent.catalog import client as catalog
-from discovery_agent.catalog.client import CatalogError
+from discovery_agent.catalog.client import CatalogDisconnected, CatalogError
 from discovery_agent.contract import OPERATIONS, first_problem
 
 log = logging.getLogger("discovery_agent.tools")
@@ -210,12 +210,15 @@ async def verify_server(cfg: ToolConfig) -> list[str]:
 
 # ---------------------------------------------------------------- the executor
 class ToolExecutor:
-    """One per task. Opens each server's session on first use; use `async with`."""
+    """One per task; use `async with`. Gets each server's session on first use: the kept one (ADR-010,
+    CATALOG_SESSION=warm) or, in per_request mode, its own, closed at the end of the task."""
 
-    def __init__(self, cfg: ToolConfig):
+    def __init__(self, cfg: ToolConfig, mode: str | None = None):
         self.cfg = cfg
+        self.mode = mode or config.CATALOG_SESSION
         self._sessions: dict[str, object] = {}
         self._contexts: list = []
+        self._started_here: set[str] = set()  # warm: servers this task started (it pays for one start at most)
         self._lock = asyncio.Lock()           # parallel calls (lookup_titles) share ONE server process
 
     async def __aenter__(self):
@@ -230,6 +233,8 @@ class ToolExecutor:
         return False
 
     async def _session(self, spec: ToolSpec):
+        if self.mode == "warm":
+            return await self._warm_session(spec)
         async with self._lock:
             if spec.handler not in self._sessions:
                 ctx = KNOWN_HANDLERS[spec.handler]()
@@ -247,6 +252,42 @@ class ToolExecutor:
                 requestlog.add("catalog_starts")                            # Phase 7d: what a start costs
                 requestlog.add("catalog_start_ms", (time.monotonic() - started) * 1000)
             return self._sessions[spec.handler]
+
+    async def _warm_session(self, spec: ToolSpec):
+        async with self._lock:
+            started = time.monotonic()
+            session, new = await warm.sessions(KNOWN_HANDLERS).get(spec.handler, spec.timeout_s)
+            if new:
+                self._started_here.add(spec.handler)
+                requestlog.add("catalog_starts")
+                requestlog.add("catalog_start_ms", (time.monotonic() - started) * 1000)
+            return session
+
+    async def _run(self, spec: ToolSpec, tool: str, args: dict, session):
+        """One call on a session. Warm mode also tells the kept session how it went (ADR-010)."""
+        try:
+            data = await asyncio.wait_for(session.call(tool, args), spec.timeout_s)
+        except asyncio.TimeoutError:
+            if self.mode == "warm" and warm.sessions(KNOWN_HANDLERS).timed_out(spec.handler, session):
+                requestlog.add("catalog_restarts")
+            raise CatalogError("TOOL_TIMEOUT", f"{tool} took longer than {spec.timeout_s:g}s") from None
+        if self.mode == "warm":
+            warm.sessions(KNOWN_HANDLERS).ok(spec.handler, session)
+        return data
+
+    async def _run_warm(self, spec: ToolSpec, tool: str, args: dict, session):
+        """A kept server that died since an earlier request is replaced and the call retried ONCE, unless
+        this task already paid for a start (then the error stands: the server cannot stay up)."""
+        try:
+            return await self._run(spec, tool, args, session)
+        except CatalogDisconnected:
+            pool = warm.sessions(KNOWN_HANDLERS)
+            if pool.discard(spec.handler, session, "its process stopped answering"):
+                requestlog.add("catalog_restarts")
+            if spec.handler in self._started_here:
+                raise
+            log.warning("%s: the kept catalog server had died; starting a new one and retrying once", tool)
+            return await self._run(spec, tool, args, await self._session(spec))
 
     async def ensure(self, tool_ids) -> None:
         """Start the servers these tools need now, so a server that cannot start fails the whole
@@ -279,13 +320,13 @@ class ToolExecutor:
             try:
                 spec = self.check(tool, args, caller)
                 tracing.set_attrs(s, {"tool.timeout_s": spec.timeout_s})
-                session = await self._session(spec)
                 for attempt in range(1, spec.max_attempts + 1):
                     tracing.set_attrs(s, {"tool.attempts": attempt})
+                    session = await self._session(spec)   # warm: a retry gets the current kept session
                     try:
-                        return await asyncio.wait_for(session.call(tool, args), spec.timeout_s)
-                    except asyncio.TimeoutError:
-                        error = CatalogError("TOOL_TIMEOUT", f"{tool} took longer than {spec.timeout_s:g}s")
+                        if self.mode == "warm":
+                            return await self._run_warm(spec, tool, args, session)
+                        return await self._run(spec, tool, args, session)
                     except CatalogError as e:
                         error = e
                     if attempt < spec.max_attempts and error.code in spec.retry_on:

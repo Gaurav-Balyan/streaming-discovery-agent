@@ -1,7 +1,8 @@
 """
 Agent B's MCP client for its own catalog-mcp (stdio subprocess, ADR-006).
 
-One session per A2A task: the subprocess starts, answers, and exits (as Agent A's McpToolbox does today).
+A session is one subprocess. ADR-010: by default one is kept for all requests (discovery_agent/warm.py);
+CATALOG_SESSION=per_request starts one per A2A task, as before.
 Tool errors arrive as text; catalog-mcp starts every anticipated one with a CODE, after mcp's own
 "Error executing tool <name>: " prefix. That code, not the prose, decides the contract outcome.
 """
@@ -25,6 +26,14 @@ class CatalogError(Exception):
         self.code, self.message = code, " ".join(message.split())[:300]
 
 
+class CatalogDisconnected(CatalogError):
+    """The server process did not answer at protocol level (it died or closed). Not a tool's own error:
+    catalog-mcp can also REPORT CATALOG_UNAVAILABLE (its provider is down), which must not restart it."""
+
+    def __init__(self, message: str):
+        super().__init__("CATALOG_UNAVAILABLE", message)
+
+
 def parse_error(text: str) -> CatalogError:
     m = _CODE.match(text.strip())
     if m:
@@ -46,7 +55,7 @@ class CatalogSession:
         try:
             result = await self._client.call_tool(tool, args, read_timeout_seconds=config.CATALOG_CALL_TIMEOUT)
         except Exception as e:  # noqa: BLE001   protocol-level: the server died or timed out
-            raise CatalogError("CATALOG_UNAVAILABLE", f"the catalog service did not answer ({type(e).__name__})") from e
+            raise CatalogDisconnected(f"the catalog service did not answer ({type(e).__name__})") from e
         text = "\n".join(t for t in (getattr(b, "text", None) for b in result.content) if t)
         if result.is_error:
             raise parse_error(text)

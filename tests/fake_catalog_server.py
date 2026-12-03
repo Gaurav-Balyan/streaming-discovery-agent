@@ -11,6 +11,9 @@ Started by the tests as the stdio subprocess:   python tests/fake_catalog_server
     crash_second  like ok, except that its SECOND start exits at once (the first start is Agent B's startup
                   check): one failed request, then the next request works again (STATE_DIR keeps the count)
     slow          like ok, but a title starting with "slow" takes SLOW_S seconds (default 3): budgets (Phase 7)
+    die_later     like ok, except (ADR-010: a kept catalog-mcp that dies) that a title starting with "die" makes
+                  the running server exit DURING the call, and one starting with "exit after" answers normally
+                  and then exits 0.2 s later (it dies BETWEEN requests)
 stdout is the MCP channel: never print() here.
 """
 import sys
@@ -72,6 +75,18 @@ elif mode == "slow":
             return [lookup.Match("Slow One", "2020", {"netflix": "424242"})]
         return await fixtures.search(title, year, only)
     lookup.find_title = slow_search
+elif mode == "die_later":
+    import os
+
+    async def search_or_die(title, year=None, only=None):
+        if title.lower().startswith("die"):
+            os._exit(4)
+        if title.lower().startswith("exit after"):
+            import asyncio
+            asyncio.get_running_loop().call_later(0.2, os._exit, 4)
+            return await fixtures.search("The Friend", year, only)
+        return await fixtures.search(title, year, only)
+    lookup.find_title = search_or_die
 elif mode == "youtube_down":
     def broken(query, limit=3):
         raise RuntimeError("yt-dlp: unable to extract")

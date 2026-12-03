@@ -25,6 +25,7 @@ Task outcomes (contract §4):
 Run: python -m discovery_agent      (127.0.0.1:DISCOVERY_PORT, default 8010)
 """
 import asyncio
+import contextlib
 import logging
 
 from a2a.helpers import (get_data_parts, new_data_part, new_task_from_user_message, new_text_message,
@@ -41,7 +42,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from discovery_agent import auth, budgets, config, discover, operations, requestlog, skills, tools, tracing
+from discovery_agent import auth, budgets, config, discover, operations, requestlog, skills, tools, tracing, warm
 from discovery_agent.contract import (CONTRACT, OPERATIONS, ContractError, envelope, error, parse_request,
                                       validate_result)
 
@@ -213,11 +214,17 @@ async def readyz(_: Request) -> JSONResponse:
     return JSONResponse(body, status_code=200 if not missing else 503)
 
 
+@contextlib.asynccontextmanager
+async def _lifespan(app):
+    yield
+    await warm.close()                                 # ADR-010: stop the kept catalog-mcp on shutdown
+
+
 def build_app(url: str):
     card = agent_card(url)
     handler = DefaultRequestHandler(agent_executor=DiscoveryExecutor(), task_store=InMemoryTaskStore(),
                                     agent_card=card)
-    app = Starlette(routes=[*create_agent_card_routes(card),
+    app = Starlette(lifespan=_lifespan, routes=[*create_agent_card_routes(card),
                             *create_jsonrpc_routes(handler, "/", context_builder=auth.CallerContextBuilder()),
                             Route("/healthz", healthz), Route("/readyz", readyz)])
     # Phase 7c: the trace middleware is OUTSIDE auth, so refused requests are traced too (with the reason).
@@ -268,6 +275,9 @@ def main():
     print("budgets (budgets.json): " + ", ".join(f"{op} {s:g}s" for op, s in config.OPERATION_BUDGET_S.items())
           + f"; tool timeouts {', '.join(f'{n} {s.timeout_s:g}s' for n, s in sorted(tool_cfg.tools.items()))}",
           flush=True)
+    print(f"catalog sessions: {config.CATALOG_SESSION}"
+          + (" (one catalog-mcp kept for all requests, started on first use; ADR-010)"
+             if config.CATALOG_SESSION == "warm" else " (one catalog-mcp per request)"), flush=True)
     print("tracing: " + (f"on (TRACING={','.join(sorted(tracing.modes()))})" if traced else "off (set TRACING=jaeger)"),
           flush=True)
     try:

@@ -28,3 +28,11 @@ def trusted_issuer(monkeypatch):
                                                               key_for_token=lambda t: tokens.TRUSTED.public_key()))
     monkeypatch.setattr(auth, "_policy", None)
     monkeypatch.setattr(auth, "limiter", auth.RateLimiter())
+
+
+@pytest.fixture(autouse=True)
+def catalog_per_request(monkeypatch):
+    """Unit tests start one catalog-mcp per request (the fake's mode changes from test to test). The kept,
+    warm session (ADR-010, the default when the server runs) has its own tests in test_warm.py."""
+    from discovery_agent import config
+    monkeypatch.setattr(config, "CATALOG_SESSION", "per_request")

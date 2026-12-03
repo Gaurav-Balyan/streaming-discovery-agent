@@ -107,3 +107,8 @@ if CATALOG_FAKE:
 # The MCP protocol's read timeout for one catalog call: only a backstop. The tool timeout in mcp_tools.json
 # (11 s) cuts a call off first; this catches a server that stops answering altogether.
 CATALOG_CALL_TIMEOUT = _int("CATALOG_CALL_TIMEOUT", 12)
+# ADR-010: "warm" keeps one catalog-mcp for all requests (discovery_agent/warm.py); "per_request" starts one per
+# request, as before Phase 7f (a fallback, and what most unit tests use).
+CATALOG_SESSION = os.environ.get("CATALOG_SESSION", "warm").strip().lower()
+if CATALOG_SESSION not in ("warm", "per_request"):
+    raise SystemExit(f"CATALOG_SESSION must be warm or per_request, not {CATALOG_SESSION!r}")
