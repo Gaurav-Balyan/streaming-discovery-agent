@@ -56,8 +56,10 @@ BASE_INSTRUCTIONS = (
     "Use only the tools you are given; you may call them more than once, e.g. for several titles. "
     "Then answer in one to three plain sentences: what was found and where, or that nothing was found, or "
     "that a search failed. Never name a title, year or id that a search did not return. If a tool returns "
-    "an error, say the search failed; never say 'not found' for an error. If the question needs a search "
-    "you have no tool for, say exactly: 'I cannot search that: the tool is not available'."
+    "an error, say the search failed; never say 'not found' for an error. For any question about a movie, "
+    "series, song or video, search for it with the tools you have, even if the question is vague. Say "
+    "exactly 'I cannot search that: the tool is not available' ONLY when the question needs a kind of "
+    "search you were not given."
 )
 
 
@@ -93,8 +95,10 @@ class ModelCallSpans(RunHooks):
             return
         s = self._open.pop()
         usage = getattr(response, "usage", None)
-        tracing.set_attrs(s, {"gen_ai.usage.input_tokens": getattr(usage, "input_tokens", None),
-                              "gen_ai.usage.output_tokens": getattr(usage, "output_tokens", None)})
+        tokens_in, tokens_out = getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None)
+        tracing.set_attrs(s, {"gen_ai.usage.input_tokens": tokens_in, "gen_ai.usage.output_tokens": tokens_out})
+        requestlog.add("input_tokens", tokens_in or 0)          # Phase 7e: cost, per request
+        requestlog.add("output_tokens", tokens_out or 0)
         s.end()
 
     def close_open(self) -> None:

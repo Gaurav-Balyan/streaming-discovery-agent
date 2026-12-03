@@ -7,3 +7,4 @@ venv/
 .state/
 logs/
 _to_delete/
+evals/results/

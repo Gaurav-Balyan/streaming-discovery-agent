@@ -1,6 +1,6 @@
 ---
 name: "youtube-discovery"
-version: "1.0.0"
+version: "1.1.0"
 description: "Find a song, music video or other video on YouTube."
 tools: ["search_youtube"]
 max_turns: 3

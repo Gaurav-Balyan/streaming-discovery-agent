@@ -101,6 +101,21 @@ python scripts/latency_report.py
 python scripts/latency_report.py --since 2026-12-02
 ```
 
+## Evals (Phase 7e)
+
+What `discover` does with a question, against the REAL model (Groq) and the FAKE catalog: which skills it
+routes to, which tools it calls with which arguments, whether every title in its answer came from a tool in
+that run, failures never reported as "not found", and a hostile video title. 13 cases, several repetitions
+each (pass rates, flaky cases, model calls and tokens per run); provider rate limits are retried and kept
+out of the pass rates.
+
+```powershell
+python evals/selftest.py                     # the checks themselves (no model): also runs in the test suite
+python evals/run_evals.py --reps 3 --label groq
+python evals/run_evals.py --only 5,10 --show
+python evals/run_evals.py --compare evals/results/<A>.json evals/results/<B>.json
+```
+
 ## Test
 
 ```powershell
