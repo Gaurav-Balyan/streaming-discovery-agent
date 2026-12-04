@@ -79,3 +79,18 @@ def test_the_report_reads_the_lines(tmp_path):
     assert "lookup_title" in text and "20%" in text and "4.0s" in text and "1.5s" in text
     assert "lookup_title rate_limited RATE_LIMITED: 1" in text
     assert lr.read(path, "2026-12-02T10:00:05") == rows[-1:]
+
+
+def test_dash_sends_the_lines_to_standard_output(capsys):
+    import logging
+    from discovery_agent import requestlog
+    before = list(requestlog.log.handlers)
+    try:
+        requestlog.to_file("-")
+        requestlog.write(requestlog.begin(), request_id="r-1", operation="lookup_title", outcome="ok")
+        out = capsys.readouterr().out
+    finally:
+        for h in requestlog.log.handlers[len(before):]:
+            requestlog.log.removeHandler(h)
+        requestlog.log.propagate = True
+    assert '"request_id": "r-1"' in out

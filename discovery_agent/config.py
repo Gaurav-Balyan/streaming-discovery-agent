@@ -27,24 +27,35 @@ GROQ_BASE_URL = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/openai/v1"
 # (OIDC_ISSUER=https://login.microsoftonline.com/<tenant id>/v2.0). Signing keys come from the issuer's discovery
 # document. DISCOVERY_AUDIENCE: the accepted audiences, comma-separated (Entra v2 tokens carry the API's client id).
 OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "http://localhost:8080/realms/household").rstrip("/")
+# Where to fetch the signing keys, if not where the issuer's discovery document says: only for a local container
+# test, where the tokens say http://localhost:8080 but Keycloak is http://host.docker.internal:8080 from inside.
+OIDC_JWKS_URL = os.environ.get("OIDC_JWKS_URL", "").strip()
 AUDIENCES = tuple(a.strip() for a in os.environ.get("DISCOVERY_AUDIENCE", "discovery-agent").split(",") if a.strip())
 AUDIENCE = AUDIENCES[0]
 # Who may call, and what they may do. Phase 8a: config/access.azure.json for Entra (ACCESS_FILE).
 ACCESS_FILE = BASE_DIR / os.environ.get("ACCESS_FILE", "config/access.json")
 
-# Agent B listens on this PC only until Phase 8 adds TLS; tokens alone are not enough on a network.
+# Agent B listens on this PC only, unless it sits behind HTTPS: tokens alone are not enough on a plain network.
+# Phase 8b: in a container behind an HTTPS ingress (Azure Container Apps) it listens on 0.0.0.0 inside the
+# container, and DISCOVERY_PUBLIC_URL is the https address callers use (also the Agent Card's URL).
 LOCAL_ONLY_HOSTS = {"127.0.0.1"}
 HOST = os.environ.get("DISCOVERY_HOST", "127.0.0.1")
+PUBLIC_URL = os.environ.get("DISCOVERY_PUBLIC_URL", "").strip().rstrip("/")
 # Phase 7d: one JSON line per request (requestlog.py). Empty = no file (the console line stays).
 REQUEST_LOG = os.environ.get("REQUEST_LOG", str(BASE_DIR / "logs" / "requests.jsonl"))
 PORT = int(os.environ.get("DISCOVERY_PORT", "8010"))   # Agent A uses 8001-8004
 
 
-def check_host(host: str) -> str:
-    """Refuse any interface but loopback: there is no caller authentication yet (trust model §8)."""
-    if host not in LOCAL_ONLY_HOSTS:
-        raise SystemExit(f"DISCOVERY_HOST={host!r} refused: until Phase 5 (authentication) Agent B "
-                         "listens on 127.0.0.1 only.")
+def check_host(host: str, public_url: str | None = None) -> str:
+    """Loopback always. Any other interface (inside a container) ONLY if callers reach it through
+        * an https DISCOVERY_PUBLIC_URL: a TLS ingress in front (Azure Container Apps), or
+        * http://127.0.0.1:<port>: a local container published on this PC only (docker run -p 127.0.0.1:...).
+    Tokens are checked either way (Phase 5)."""
+    public_url = PUBLIC_URL if public_url is None else public_url
+    reachable_safely = public_url.startswith(("https://", "http://127.0.0.1:"))
+    if host not in LOCAL_ONLY_HOSTS and not reachable_safely:
+        raise SystemExit(f"DISCOVERY_HOST={host!r} refused: without an https DISCOVERY_PUBLIC_URL (a TLS ingress "
+                         "in front), Agent B listens on 127.0.0.1 only.")
     return host
 
 

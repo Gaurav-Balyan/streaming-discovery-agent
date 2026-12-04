@@ -192,3 +192,17 @@ def test_a_plain_http_key_address_is_refused_for_a_remote_issuer(monkeypatch):
     monkeypatch.setattr(auth.urllib.request, "urlopen", lambda url, timeout: Doc())
     with pytest.raises(jwt.PyJWKClientConnectionError, match="unusable jwks_uri"):
         auth.discover_jwks_uri(ENTRA)
+
+
+def test_a_configured_key_address_skips_discovery_and_must_be_safe():
+    issuer = Issuer()
+    try:
+        # the token says issuer X; the keys come from where OIDC_JWKS_URL says (a local container test)
+        v = auth.TokenVerifier(config.AUDIENCE, "http://localhost:8080/realms/household", jwks_uri=issuer.base + "/keys")
+        assert v.verify(signed("http://localhost:8080/realms/household")).client == "concierge-agent"
+    finally:
+        issuer.close()
+    for bad in ("http://keys.example/certs", "ftp://localhost/keys"):
+        with pytest.raises(SystemExit, match="OIDC_JWKS_URL"):
+            auth.TokenVerifier(config.AUDIENCE, ENTRA, jwks_uri=bad)
+    assert auth.configured_jwks_uri("http://host.docker.internal:8080/realms/household/protocol/openid-connect/certs")

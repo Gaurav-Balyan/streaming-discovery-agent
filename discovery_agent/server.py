@@ -256,7 +256,7 @@ def main():
     problems = asyncio.run(tools.verify_server(tool_cfg))   # configured tools must match the live server
     if problems:
         raise SystemExit("tool configuration does not match the catalog server:\n  " + "\n  ".join(problems))
-    url = f"http://{host}:{config.PORT}"
+    url = config.PUBLIC_URL or f"http://{host}:{config.PORT}"   # Phase 8b: the https address callers use
     traced = tracing.setup(config.AGENT_NAME)          # Phase 7c: TRACING=jaeger exports spans (OTLP)
     if config.REQUEST_LOG:
         requestlog.to_file(config.REQUEST_LOG)         # Phase 7d: one JSON line per request
@@ -267,7 +267,8 @@ def main():
             raise SystemExit("CATALOG_FAKE (test mode) is refused unless Agent B listens on 127.0.0.1")
         print(f"TEST MODE: fake catalog ({config.CATALOG_FAKE}); no real titles or videos", flush=True)
     print(f"{config.AGENT_NAME} (A2A, {CONTRACT}) on {url}  card: {url}/.well-known/agent-card.json  "
-          f"(this PC only; tokens from {config.OIDC_ISSUER}, audience {config.AUDIENCE})", flush=True)
+          f"({'behind HTTPS, listening on ' + host + ':' + str(config.PORT) if config.PUBLIC_URL else 'this PC only'}; "
+          f"tokens from {config.OIDC_ISSUER}, audience {', '.join(config.AUDIENCES)})", flush=True)
     print("callers: " + ", ".join(f"{name} {sorted(p.operations)}" for name, p in access.callers.items()), flush=True)
     print("skills: " + ", ".join(f"{m.name} {m.version} {list(m.tools)}" for m in loaded), flush=True)
     print(f"tools (mcp_tools.json {tool_cfg.version}, verified against catalog-mcp): "

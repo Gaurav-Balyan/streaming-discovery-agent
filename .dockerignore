@@ -1,0 +1,17 @@
+# Only the runtime goes into the image (Dockerfile copies discovery_agent/, config/, schemas/).
+.git
+.env
+.env.*
+!.env.example
+.state/
+logs/
+tests/
+evals/
+scripts/
+_to_delete/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.ps1

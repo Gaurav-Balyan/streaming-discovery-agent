@@ -52,10 +52,15 @@ def write(stats: dict, **fields) -> dict:
 
 
 def to_file(path) -> None:
-    """main(): append the lines to `path` (JSON Lines). Nothing else goes to this file."""
+    """main(): append the lines to `path` (JSON Lines). Nothing else goes to this file.
+    "-" = standard output (Phase 8b: in a container, where the platform collects stdout)."""
+    import sys
     from pathlib import Path
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    handler = logging.FileHandler(path, encoding="utf-8")
+    if str(path) == "-":
+        handler = logging.StreamHandler(sys.stdout)
+    else:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(path, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(message)s"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)

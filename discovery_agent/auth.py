@@ -121,12 +121,22 @@ def discover_jwks_uri(issuer: str) -> str:
     return jwks_uri
 
 
+LOCAL_KEY_HOSTS = ("http://localhost", "http://127.0.0.1", "http://host.docker.internal")
+
+
+def configured_jwks_uri(url: str) -> str:
+    """OIDC_JWKS_URL: https, or plain http only to this PC (a local container test)."""
+    if not (url.startswith("https://") or url.startswith(LOCAL_KEY_HOSTS)):
+        raise SystemExit(f"OIDC_JWKS_URL={url!r} refused: https, or http only to this PC")
+    return url
+
+
 class TokenVerifier:
     """Checks a JWT for ONE audience. `key_for_token`: token -> public key (default: the issuer's JWKS)."""
 
-    def __init__(self, audience, issuer: str, key_for_token=None):
+    def __init__(self, audience, issuer: str, key_for_token=None, jwks_uri: str = ""):
         self.audience, self.issuer = audience, issuer        # audience: one string or a list of accepted ones
-        self._jwks = None
+        self._jwks = jwt.PyJWKClient(configured_jwks_uri(jwks_uri), cache_keys=True) if jwks_uri else None
         self._key_for_token = key_for_token or self._issuer_key
 
     def _issuer_key(self, token: str):
@@ -229,7 +239,7 @@ limiter = RateLimiter()
 def verifier() -> TokenVerifier:
     global _verifier
     if _verifier is None:
-        _verifier = TokenVerifier(list(config.AUDIENCES), config.OIDC_ISSUER)
+        _verifier = TokenVerifier(list(config.AUDIENCES), config.OIDC_ISSUER, jwks_uri=config.OIDC_JWKS_URL)
     return _verifier
 
 

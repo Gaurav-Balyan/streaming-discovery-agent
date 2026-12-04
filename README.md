@@ -107,6 +107,29 @@ If it dies, the next call starts a new one and is retried once; after 2 tool tim
 The report's `started` column shows how many requests paid for a start. `CATALOG_SESSION=per_request` gives
 the old behaviour (one catalog-mcp per request).
 
+## Container image (Phase 8b)
+
+The image holds only the runtime (`discovery_agent/`, `config/`, `schemas/`), runs as a non-root user, and writes
+its request lines to stdout. Inside the container Agent B listens on `0.0.0.0`, which it allows only when
+`DISCOVERY_PUBLIC_URL` is `https://...` (a TLS ingress in front, as in Azure Container Apps) or
+`http://127.0.0.1:<port>` (a local test published on this PC only).
+
+```powershell
+docker build -t streaming-discovery-agent:8b .
+docker run --rm --name agent-b -p 127.0.0.1:8010:8010 --env-file .env `
+  -e DISCOVERY_HOST=0.0.0.0 -e DISCOVERY_PUBLIC_URL=http://127.0.0.1:8010 -e REQUEST_LOG=- -e STATE_DIR=/app/.state `
+  -e TRACING= -e OIDC_ISSUER=http://localhost:8080/realms/household `
+  -e OIDC_JWKS_URL=http://host.docker.internal:8080/realms/household/protocol/openid-connect/certs `
+  streaming-discovery-agent:8b
+python scripts\ask.py lookup_title "The Friend" 2025         # from another window, as before
+```
+
+* `--env-file` keeps quotation marks as part of a value: write `KEY=value` in `.env`, never `KEY="value"`.
+* `OIDC_JWKS_URL` is for this local test only: Keycloak's tokens name `http://localhost:8080` as issuer, but from
+  inside the container Keycloak is `host.docker.internal`. In Azure the issuer is Microsoft Entra ID and the keys
+  are found through its discovery document.
+* The catalog cache (`.state`) lives in the container and is lost when it stops: it is a cache, not data.
+
 ## Evals (Phase 7e)
 
 What `discover` does with a question, against the REAL model (Groq) and the FAKE catalog: which skills it
