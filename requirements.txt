@@ -8,8 +8,10 @@ python-dotenv>=1.0
 mcp>=2.3,<3                    # catalog-mcp server and Agent B's stdio client (same major as Agent A)
 yt-dlp                         # YouTube search; update it when YouTube changes
 # Phase 7c: Agent B's own tracing, continuing Agent A's trace (same pins as Agent A)
-opentelemetry-sdk==1.45.1
-opentelemetry-exporter-otlp-proto-http==1.45.1
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+# Phase 8e: spans to Azure Monitor Application Insights (TRACING=azure); needs opentelemetry-sdk ~=1.45.2
+azure-monitor-opentelemetry-exporter==1.0.0b60
 jsonschema>=4.20               # discovery/1 schemas (schemas/*.json)
 # Phase 5: caller authentication (Keycloak tokens, checked against the issuer's JWKS)
 pyjwt[crypto]>=2.8

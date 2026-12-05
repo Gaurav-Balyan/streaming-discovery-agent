@@ -4,6 +4,9 @@ Phase 7c: Agent B continues the CALLER's trace, and its spans say what happened,
     Agent A's span --traceparent header--> a2a request (SERVER) > operation <op> > tool <name> > (MCP SDK client span)
     catalog-mcp runs in its own process: the MCP SDK carries the trace there in _meta (checked live in Jaeger).
 """
+import os
+
+import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 import tokens
@@ -100,3 +103,25 @@ def test_no_token_and_no_question_text_in_any_span(catalog_mode):
     text = " ".join(str(dict(s.attributes or {})) for s in spans)
     assert token not in text and token[:20] not in text
     assert "The Friend" not in text                                   # content only with TRACE_CONTENT=1
+
+
+# ---------------------------------------------------------------- Phase 8e: Application Insights
+def test_azure_mode_builds_the_exporter_from_the_connection_string(monkeypatch):
+    pytest.importorskip("azure.monitor.opentelemetry.exporter")
+    monkeypatch.setenv("TRACING", "azure")
+    monkeypatch.setenv("APPLICATIONINSIGHTS_CONNECTION_STRING",
+                       "InstrumentationKey=00000000-0000-0000-0000-000000000000;"
+                       "IngestionEndpoint=https://ingestion.example.invalid/")
+    monkeypatch.delenv("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL", raising=False)
+    exporter = tracing.azure_exporter()
+    assert type(exporter).__name__ == "AzureMonitorTraceExporter"
+    assert os.environ["APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL"] == "true"     # no usage reports to Microsoft
+
+
+def test_azure_mode_without_a_connection_string_exports_nothing(monkeypatch, capsys):
+    monkeypatch.setenv("TRACING", "azure")
+    monkeypatch.delenv("APPLICATIONINSIGHTS_CONNECTION_STRING", raising=False)
+    monkeypatch.setattr(tracing, "_provider", None)
+    assert tracing.setup("streaming-discovery-agent") is False
+    assert "APPLICATIONINSIGHTS_CONNECTION_STRING is not set" in capsys.readouterr().err   # never stdout (MCP)
+    assert tracing._provider is None

@@ -8,8 +8,9 @@ Agent B's OpenTelemetry tracing (Phase 7c): one trace from Agent A, through Agen
                                                                      catalog-mcp   tools/call <name> (the MCP SDK)
                                                                                      catalog lookup / provider request
 
-setup() installs an exporter only when TRACING contains "jaeger" (OTLP over HTTP, OTLP_ENDPOINT, as in Agent A).
-Without it every span is a cheap no-op. Never in a span: tokens; the question or results only with TRACE_CONTENT=1.
+setup() installs an exporter only when TRACING names one: "jaeger" (OTLP over HTTP, OTLP_ENDPOINT, as in Agent A)
+and/or "azure" (Phase 8e: Azure Monitor Application Insights, APPLICATIONINSIGHTS_CONNECTION_STRING; the exporter's
+own usage reports to Microsoft, "statsbeat", are switched off). Without one every span is a cheap no-op. Never in a span: tokens; the question or results only with TRACE_CONTENT=1.
 The OpenAI Agents SDK's own tracing stays OFF (runtime.py, ADR-003): it would send traces to OpenAI.
 """
 import json
@@ -37,7 +38,7 @@ def setup(service_name: str, extra_exporter=None) -> bool:
     global _provider
     if _provider is not None:
         return True
-    if "jaeger" not in modes() and extra_exporter is None:
+    if not ({"jaeger", "azure"} & modes()) and extra_exporter is None:
         return False
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
@@ -47,10 +48,33 @@ def setup(service_name: str, extra_exporter=None) -> bool:
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
         endpoint = os.environ.get("OTLP_ENDPOINT", "http://localhost:4318").rstrip("/") + "/v1/traces"
         _provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint, timeout=3)))
+    exporting = "jaeger" in modes()
+    if "azure" in modes():
+        exporter = azure_exporter()
+        if exporter is not None:
+            _provider.add_span_processor(BatchSpanProcessor(exporter))
+            exporting = True
     if extra_exporter is not None:
         _provider.add_span_processor(SimpleSpanProcessor(extra_exporter))
+        exporting = True
+    if not exporting:                                  # TRACING=azure without a connection string: stay a no-op
+        _provider = None
+        return False
     trace.set_tracer_provider(_provider)
     return True
+
+
+def azure_exporter():
+    """Application Insights, or None (with a warning) when its connection string is missing."""
+    conn = os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING", "").strip()
+    if not conn:
+        import sys                                     # stderr: catalog-mcp's stdout is the MCP channel
+        print("tracing: TRACING=azure but APPLICATIONINSIGHTS_CONNECTION_STRING is not set: no spans to Azure",
+              file=sys.stderr, flush=True)
+        return None
+    os.environ.setdefault("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL", "true")   # no SDK usage reports
+    from azure.monitor.opentelemetry.exporter import AzureMonitorTraceExporter
+    return AzureMonitorTraceExporter(connection_string=conn)
 
 
 def finish():

@@ -1,8 +1,16 @@
+import os
 import sys
 from pathlib import Path
 
-import pytest
-import tokens
+# Phase 8: the tests use THEIR OWN identity settings (the test key, issuer and access.json), whatever .env holds for
+# Azure (Entra issuer, audiences, access.azure.json). Set BEFORE discovery_agent.config is imported (tokens imports
+# it): environment variables win over .env.
+os.environ.update({"OIDC_ISSUER": "http://localhost:8080/realms/household", "DISCOVERY_AUDIENCE": "discovery-agent",
+                   "ACCESS_FILE": "config/access.json", "OIDC_JWKS_URL": "", "DISCOVERY_PUBLIC_URL": "",
+                   "DISCOVERY_HOST": "127.0.0.1", "TRACING": "", "APPLICATIONINSIGHTS_CONNECTION_STRING": ""})
+
+import pytest  # noqa: E402
+import tokens  # noqa: E402
 
 FAKE = Path(__file__).resolve().parent / "fake_catalog_server.py"
 

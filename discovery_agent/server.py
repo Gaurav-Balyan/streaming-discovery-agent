@@ -279,7 +279,7 @@ def main():
     print(f"catalog sessions: {config.CATALOG_SESSION}"
           + (" (one catalog-mcp kept for all requests, started on first use; ADR-010)"
              if config.CATALOG_SESSION == "warm" else " (one catalog-mcp per request)"), flush=True)
-    print("tracing: " + (f"on (TRACING={','.join(sorted(tracing.modes()))})" if traced else "off (set TRACING=jaeger)"),
+    print("tracing: " + (f"on (TRACING={','.join(sorted(tracing.modes()))})" if traced else "off (set TRACING=jaeger or azure)"),
           flush=True)
     try:
         uvicorn.run(build_app(url), host=host, port=config.PORT, log_level="warning")

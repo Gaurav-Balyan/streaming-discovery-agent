@@ -79,6 +79,17 @@ $envVars = @(
     "GROQ_API_KEY=secretref:groq-api-key",
     "RAPIDAPI_KEY=secretref:rapidapi-key"
 )
+# Phase 8e: if Application Insights exists (setup-monitoring.ps1), Agent B sends its traces there.
+$ErrorActionPreference = "Continue"
+$appiConn = $null
+if (az extension list --query "[?name=='application-insights'].name" -o tsv) {
+    $appiConn = az monitor app-insights component show --app appi-streamwise -g $rg --query connectionString -o tsv 2>$null
+}
+$ErrorActionPreference = "Stop"
+if ($appiConn) {
+    $envVars += @("TRACING=azure", "APPLICATIONINSIGHTS_CONNECTION_STRING=secretref:appinsights-conn")
+    Write-Host "Application Insights appi-streamwise found: Agent B will send traces there (TRACING=azure)."
+}
 $exists = [bool](az containerapp list -g $rg --query "[?name=='$app'].name" -o tsv)
 $keep = if ($exists) { " (Enter = keep the current one)" } else { "" }
 $groq  = Read-Secret "Groq API key$keep"
@@ -96,13 +107,19 @@ if (-not $exists) {
     az containerapp create -n $app -g $rg --environment $envName --image $image `
         --registry-server ghcr.io --registry-username gaurav-balyan --registry-password $ghcr `
         --ingress external --target-port 8010 --min-replicas 0 --max-replicas 1 --cpu 0.5 --memory 1.0Gi `
-        --secrets "groq-api-key=$groq" "rapidapi-key=$rapid" --env-vars $envVars -o none
+        --secrets (@("groq-api-key=$groq", "rapidapi-key=$rapid") + $(if ($appiConn) { @("appinsights-conn=$appiConn") } else { @() })) `
+        --env-vars $envVars -o none
     Check "containerapp create"
 } else {
     if ($groq -or $rapid) {
         $pairs = @(); if ($groq) { $pairs += "groq-api-key=$groq" }; if ($rapid) { $pairs += "rapidapi-key=$rapid" }
         Confirm-Step "Replace the app's secrets you typed" "az containerapp secret set -n $app -g $rg --secrets <names>=***"
         az containerapp secret set -n $app -g $rg --secrets $pairs -o none; Check "secret set"
+    }
+    if ($appiConn) {
+        Confirm-Step "Store the Application Insights connection string as the app's secret appinsights-conn" `
+            "az containerapp secret set -n $app -g $rg --secrets appinsights-conn=***"
+        az containerapp secret set -n $app -g $rg --secrets "appinsights-conn=$appiConn" -o none; Check "secret set appinsights"
     }
     if ($ghcr) {
         Confirm-Step "Replace the registry token" "az containerapp registry set -n $app -g $rg --server ghcr.io --username gaurav-balyan --password ***"
